@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import '../data/database.dart';
 import '../models.dart';
 import '../models/app_update.dart';
+import '../services/cover_cache.dart';
 import '../services/import_service.dart';
 import '../services/local_video_service.dart';
 import '../services/rss_service.dart';
@@ -51,7 +52,9 @@ class AppState extends ChangeNotifier {
     UpdateChecker? updateChecker,
     AppVersion? appVersion,
     CastController? castController,
+    CoverCache? coverCache,
   }) : rss = rss ?? RssService(),
+       coverCache = coverCache ?? CoverCache(),
        resolver = resolver ?? YouTubeResolver(),
        sponsorBlock = sponsorBlock ?? SponsorBlockService(),
        metadata = metadata ?? VideoMetadataService(),
@@ -77,6 +80,7 @@ class AppState extends ChangeNotifier {
   final AppVersion currentVersion;
   final UpdateChecker updateChecker;
   final CastController castController;
+  final CoverCache coverCache;
 
   List<Channel> channels = [];
   List<VideoItem> latest = [];
@@ -102,6 +106,7 @@ class AppState extends ChangeNotifier {
   DateTime? lastRefresh;
 
   bool hideDescriptions = false;
+  bool showCovers = true;
 
   /// Raise the level of quiet local files and separate audio tracks after a
   /// short analysis. On by default: the measured gain is peak-limited, so
@@ -198,6 +203,7 @@ class AppState extends ChangeNotifier {
   Future<void> init() async {
     final settings = await db.getSettings();
     hideDescriptions = settings['hideDescriptions'] == '1';
+    showCovers = settings['showCovers'] != '0';
     normalizeVolume = settings['normalizeVolume'] != '0';
     sponsorBlockEnabled = settings['sponsorBlockEnabled'] != '0';
     refreshMinutes = int.tryParse(settings['refreshMinutes'] ?? '') ?? 30;
@@ -865,6 +871,13 @@ class AppState extends ChangeNotifier {
     _notify();
   }
 
+  Future<void> setShowCovers(bool value) async {
+    if (showCovers == value) return;
+    showCovers = value;
+    await db.setSetting('showCovers', value ? '1' : '0');
+    _notify();
+  }
+
   Future<void> setNormalizeVolume(bool value) async {
     normalizeVolume = value;
     await db.setSetting('normalizeVolume', value ? '1' : '0');
@@ -1101,6 +1114,7 @@ class AppState extends ChangeNotifier {
     videoLink.close();
     chapterService.close();
     metadata.close();
+    coverCache.close();
     castController.dispose();
     super.dispose();
   }
