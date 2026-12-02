@@ -48,6 +48,7 @@ Key modules:
 | `lib/src/services/video_download_service.dart` | Muxed-stream download to the local app data folder |
 | `lib/src/services/video_link_service.dart` | Resolve a video URL and its channel |
 | `lib/src/services/local_video_service.dart` | MP4 title/duration metadata and file-name fallback |
+| `lib/src/services/cover_cache.dart` | Disk cache for video covers, with download deduplication and eviction |
 | `lib/src/services/stream_resolver.dart` | Direct media stream resolution, including the muxed fallback |
 | `lib/src/services/stream_playback_policy.dart` | mpv cache, prebuffer and reconnect policy |
 | `lib/src/services/sponsorblock_service.dart` | SponsorBlock segment lookup |
@@ -59,6 +60,7 @@ Key modules:
 | `lib/src/services/dlna/windows_firewall.dart` | Inbound firewall rule detection and UAC-assisted creation |
 | `lib/src/state/cast_controller.dart` | Cast session and transport polling |
 | `lib/src/ui/cast_dialog.dart` | Device picker, discovery progress and errors |
+| `lib/src/ui/video_cover.dart` | Cover image from the cache, or an offline placeholder |
 | `lib/src/ui/cast_waiting_cover.dart` | Poster with play symbol while remote playback is not confirmed |
 | `lib/src/services/update_feed_client.dart` | GitHub Releases feed, ETag cache, redirect and response limits |
 | `lib/src/services/update_service.dart` | Version comparison and Windows installer selection |
@@ -89,6 +91,10 @@ Channel search uses YouTube's public search page through `youtube_explode_dart`,
 ### Durations and tags
 
 The RSS feed does not include the video length or the YouTube tags. Both live on the public watch page, so Expeditus fetches them together, one request per video, and caches the result in SQLite. The lookup starts when a row is shown in a list, with at most three concurrent requests in the shared list queue, and is also used by the channel page. A successful fetch is cached as "fetched" even when the duration is unknown (for example on a live stream) or the video has no keywords, so the request is not repeated. Existing durations from imported links or the player are never overwritten with an empty value.
+
+### Covers in lists
+
+Every list row shows the video cover: 160x90 in the desktop layout, 120x68 in the compact one, with the title on a `surfaceAlt` band so it reads as a title strip. `CoverCache` downloads `i.ytimg.com/vi/<id>/hqdefault.jpg` once per video into `covers/<id>.jpg` under the application support directory, de-duplicates concurrent requests for the same id, remembers failures for the session so a deleted video is not retried on every scroll, sanitizes ids to `[A-Za-z0-9_-]`, and evicts the oldest files beyond 200. Rows never load an image themselves: `VideoCover` asks the cache and renders a bordered placeholder until the file exists, so offline use and the golden tests are deterministic. Local videos have no cover. The **Covers** switch in Settings (setting key `showCovers`, on by default) restores the plain text row, and the cast overlay reuses the same cached file instead of fetching it again.
 
 ## Storage
 

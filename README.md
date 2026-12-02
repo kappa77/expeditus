@@ -4,7 +4,7 @@
 
 **A quiet, text-first inbox for your YouTube subscriptions.**
 
-Expeditus shows only the latest upload from each channel you follow. No algorithmic home, no recommendations, no autoplay, no thumbnails in the feed. Just the channel, the title, a short description, the video length, and when it was published.
+Expeditus shows only the latest upload from each channel you follow. No algorithmic home, no recommendations, no autoplay. Just the channel, the cover, the title, a short description, the video length, and when it was published.
 
 ## Why Expeditus
 
@@ -16,7 +16,8 @@ One row per channel. The latest video. That is the whole feed.
 
 - **One latest video per channel**, in reverse chronological order.
 - **Video length in every list:** the duration is read lazily from YouTube's public watch page, shown in each row, and cached locally so it appears immediately the next time.
-- **No recommendations, no autoplay, no thumbnails in the feed, no Shorts feed noise.**
+- **No recommendations, no autoplay, no Shorts feed noise.**
+- **Covers in every list:** the video cover sits beside each row and the title rests on a subtle band. Covers are downloaded once and cached on disk, so they survive restarts and work offline; **Covers** in Settings turns them off and leaves the plain text list.
 - **Import your subscriptions** from Google Takeout, paste channel handles or URLs, or search YouTube by keyword.
 - **Channel page with two tabs:** the recent archive and the channel history, with filters, search, tags, and offline downloads.
 - **Save videos for offline playback:** download a video from its channel page; it appears under **Saved** and plays from local storage.

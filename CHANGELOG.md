@@ -1,5 +1,18 @@
 # Changelog
 
+## 2.6.0
+
+### Added
+
+- Lists: every row shows the video cover, with the title on a subtle band so
+  it reads as a title strip. Covers are downloaded once and cached on disk in
+  the application support folder, so lists keep their covers across restarts
+  and stay readable offline; a missing or failed download shows a placeholder
+  instead. The cast overlay reuses the same cached file instead of fetching it
+  again.
+- Settings: a **Covers** switch (on by default) turns the covers off and
+  restores the plain text rows.
+
 ## 2.5.10
 
 ### Added
