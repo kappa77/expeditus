@@ -29,6 +29,11 @@ void main() {
     expect(de.channelsImportedCount(2), '2 Kanäle importiert');
     expect(es.channelsNotUpdated(2), '2 canales no actualizados');
 
+    expect(it.showCovers, 'Copertine');
+    expect(en.showCovers, 'Covers');
+    expect(de.showCovers, 'Vorschaubilder');
+    expect(es.showCovers, 'Portadas');
+
     expect(it.normalizeVolume, 'Alza il volume');
     expect(en.normalizeVolume, 'Raise volume');
     expect(de.normalizeVolume, 'Lautstärke anheben');

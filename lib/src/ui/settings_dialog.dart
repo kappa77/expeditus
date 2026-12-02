@@ -100,6 +100,15 @@ class SettingsDialog extends StatelessWidget {
                 activeThumbColor: ExpeditusColors.accent,
                 onChanged: state.setHideDescriptions,
               ),
+              SwitchListTile(
+                key: const Key('settings-show-covers'),
+                contentPadding: EdgeInsets.zero,
+                title: Text(l10n.showCovers),
+                subtitle: Text(l10n.showCoversSubtitle),
+                value: state.showCovers,
+                activeThumbColor: ExpeditusColors.accent,
+                onChanged: state.setShowCovers,
+              ),
               const Divider(height: 24),
               _SectionLabel(l10n.sectionPlayback),
               SwitchListTile(

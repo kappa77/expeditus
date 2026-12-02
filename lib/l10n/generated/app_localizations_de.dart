@@ -488,6 +488,13 @@ class AppLocalizationsDe extends AppLocalizations {
       'Nur Kanal und Titel anzeigen. Fokusmodus.';
 
   @override
+  String get showCovers => 'Vorschaubilder';
+
+  @override
+  String get showCoversSubtitle =>
+      'Zeigt das Vorschaubild der Videos in den Listen. Aus lässt nur den Text.';
+
+  @override
   String get sectionPlayback => 'Wiedergabe';
 
   @override

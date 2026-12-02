@@ -488,6 +488,13 @@ class AppLocalizationsEs extends AppLocalizations {
       'Mostrar solo canal y título. Modo concentración.';
 
   @override
+  String get showCovers => 'Portadas';
+
+  @override
+  String get showCoversSubtitle =>
+      'Muestra la portada de los vídeos en las listas. Apagado deja solo el texto.';
+
+  @override
   String get sectionPlayback => 'Reproducción';
 
   @override

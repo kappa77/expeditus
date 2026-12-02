@@ -488,6 +488,13 @@ class AppLocalizationsIt extends AppLocalizations {
       'Mostra solo canale e titolo. Modalità focus.';
 
   @override
+  String get showCovers => 'Copertine';
+
+  @override
+  String get showCoversSubtitle =>
+      'Mostra la copertina dei video negli elenchi. Spento mantiene solo il testo.';
+
+  @override
   String get sectionPlayback => 'Riproduzione';
 
   @override

@@ -810,6 +810,18 @@ abstract class AppLocalizations {
   /// **'Show only channel and title. Focus mode.'**
   String get hideDescriptionsSubtitle;
 
+  /// No description provided for @showCovers.
+  ///
+  /// In en, this message translates to:
+  /// **'Covers'**
+  String get showCovers;
+
+  /// No description provided for @showCoversSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Show the video cover in lists. Off keeps a plain text list.'**
+  String get showCoversSubtitle;
+
   /// No description provided for @sectionPlayback.
   ///
   /// In en, this message translates to:

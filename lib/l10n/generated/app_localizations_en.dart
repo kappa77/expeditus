@@ -487,6 +487,13 @@ class AppLocalizationsEn extends AppLocalizations {
       'Show only channel and title. Focus mode.';
 
   @override
+  String get showCovers => 'Covers';
+
+  @override
+  String get showCoversSubtitle =>
+      'Show the video cover in lists. Off keeps a plain text list.';
+
+  @override
   String get sectionPlayback => 'Playback';
 
   @override
