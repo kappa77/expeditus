@@ -1,8 +1,22 @@
+import 'dart:io';
+
 import 'package:expeditus/l10n/generated/app_localizations.dart';
+import 'package:expeditus/src/services/cover_cache.dart';
+import 'package:expeditus/src/ui/video_cover.dart';
 import 'package:expeditus/src/models.dart';
 import 'package:expeditus/src/ui/cast_waiting_cover.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+/// Answers without touching the disk, so the overlay test never waits on a
+/// download under the fake clock.
+class _NoCoverCache extends CoverCache {
+  @override
+  Future<File?> local(String id) async => null;
+
+  @override
+  Future<File?> ensure(String id, String url) async => null;
+}
 
 final _video = VideoItem(
   id: 'video-1',
@@ -30,6 +44,7 @@ void main() {
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         home: Scaffold(
           body: CastWaitingCover(
+            cache: _NoCoverCache(),
             video: _video,
             deviceName: 'TV Salotto',
             starting: starting,
@@ -51,7 +66,9 @@ void main() {
     var plays = 0;
     await pumpCover(tester, starting: false, onPlay: () => plays++);
 
-    expect(find.byType(Image), findsOneWidget);
+    expect(find.byType(VideoCover), findsOneWidget);
+    expect(find.byType(Image), findsNothing);
+    expect(find.byIcon(Icons.movie_outlined), findsOneWidget);
     expect(find.byIcon(Icons.play_arrow_rounded), findsOneWidget);
     expect(find.textContaining('Riproduzione non avviata'), findsOneWidget);
     expect(find.text('TV SALOTTO'), findsOneWidget);

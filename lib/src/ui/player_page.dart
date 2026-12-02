@@ -1113,6 +1113,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         if (showCastCover)
           Positioned.fill(
             child: CastWaitingCover(
+              cache: widget.state.coverCache,
               video: widget.video,
               deviceName:
                   cast.connectedDeviceName ?? context.l10n.deviceFallback,

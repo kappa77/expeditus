@@ -3,8 +3,10 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../models.dart';
+import '../services/cover_cache.dart';
 import '../theme.dart';
 import '../util/l10n.dart';
+import 'video_cover.dart';
 
 /// Poster shown over the muted local video while the renderer has not
 /// confirmed playback yet. It keeps the thumbnail and a play symbol visible so
@@ -12,6 +14,7 @@ import '../util/l10n.dart';
 class CastWaitingCover extends StatelessWidget {
   const CastWaitingCover({
     super.key,
+    required this.cache,
     required this.video,
     required this.deviceName,
     required this.starting,
@@ -22,6 +25,7 @@ class CastWaitingCover extends StatelessWidget {
     required this.onUseLocal,
   });
 
+  final CoverCache cache;
   final VideoItem video;
   final String deviceName;
   final bool starting;
@@ -51,21 +55,11 @@ class CastWaitingCover extends StatelessWidget {
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
-                        Image.network(
-                          video.thumbnailUrl,
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, _, _) => ColoredBox(
-                            color: ExpeditusColors.surfaceAlt,
-                            child: Center(
-                              child: Icon(
-                                Icons.movie_outlined,
-                                size: 48,
-                                color: ExpeditusColors.muted.withValues(
-                                  alpha: 0.7,
-                                ),
-                              ),
-                            ),
-                          ),
+                        VideoCover(
+                          cache: cache,
+                          video: video,
+                          radius: 0,
+                          placeholderIconSize: 48,
                         ),
                         const ColoredBox(color: Color(0x66000000)),
                         Center(
