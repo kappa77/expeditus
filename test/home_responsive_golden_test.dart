@@ -4,6 +4,7 @@ import 'package:expeditus/src/app.dart';
 import 'package:expeditus/src/data/database.dart';
 import 'package:expeditus/src/models.dart';
 import 'package:expeditus/src/models/app_update.dart';
+import 'package:expeditus/src/services/cover_cache.dart';
 import 'package:expeditus/src/services/rss_service.dart';
 import 'package:expeditus/src/services/update_service.dart';
 import 'package:expeditus/src/state/app_state.dart';
@@ -74,6 +75,16 @@ void main() {
   });
 }
 
+/// Answers without touching the disk, so the golden never waits on a cover
+/// download and shows the placeholder tile instead.
+class _NoCoverCache extends CoverCache {
+  @override
+  Future<File?> local(String id) async => null;
+
+  @override
+  Future<File?> ensure(String id, String url) async => null;
+}
+
 class _Harness {
   _Harness({required this.state, required this.db, required this.temp});
 
@@ -131,6 +142,7 @@ class _Harness {
       db,
       rss: RssService(client: client),
       updateChecker: _NoopUpdateChecker(),
+      coverCache: _NoCoverCache(),
     );
     await state.init();
     await state.completeOnboarding();

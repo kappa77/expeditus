@@ -2,11 +2,22 @@ import 'dart:io';
 
 import 'package:expeditus/src/app.dart';
 import 'package:expeditus/src/data/database.dart';
+import 'package:expeditus/src/services/cover_cache.dart';
 import 'package:expeditus/src/state/app_state.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:path/path.dart' as p;
+
+/// Answers without touching the disk, so `pumpAndSettle` never waits on real
+/// I/O inside the widget test.
+class _NoCoverCache extends CoverCache {
+  @override
+  Future<File?> local(String id) async => null;
+
+  @override
+  Future<File?> ensure(String id, String url) async => null;
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -27,7 +38,7 @@ void main() {
     localFile = File(p.join(temp.path, 'Intervista_al_mare.mp4'));
     await localFile.writeAsBytes([0]);
 
-    state = AppState(db);
+    state = AppState(db, coverCache: _NoCoverCache());
     await state.init();
     await state.completeOnboarding();
     final result = await state.addLocalVideos([localFile.path]);

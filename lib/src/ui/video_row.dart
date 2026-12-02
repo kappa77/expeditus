@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
 
 import '../models.dart';
+import '../services/cover_cache.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../theme.dart';
 import '../util/l10n.dart';
 import '../util/format.dart';
+import 'video_cover.dart';
 
 class VideoRow extends StatefulWidget {
   const VideoRow({
@@ -22,6 +24,8 @@ class VideoRow extends StatefulWidget {
     this.onNeedMetadata,
     this.showWatchLaterDate = false,
     this.showAddedDate = false,
+    this.showCovers = true,
+    required this.coverCache,
   });
 
   final VideoItem video;
@@ -48,6 +52,13 @@ class VideoRow extends StatefulWidget {
 
   /// Shows when a local file was added to the library.
   final bool showAddedDate;
+
+  /// Shows the video cover and puts the title on a band. Off restores the
+  /// plain text row.
+  final bool showCovers;
+
+  /// Source of the cover files; shared by every row.
+  final CoverCache coverCache;
 
   @override
   State<VideoRow> createState() => _VideoRowState();
@@ -87,11 +98,23 @@ class _VideoRowState extends State<VideoRow> {
         ? l10n.addedRelative(relativeTime(context, video.published))
         : relativeTime(context, video.published);
 
+    final titleText = Text(
+      video.title,
+      maxLines: 2,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        color: dimmed ? ExpeditusColors.muted : ExpeditusColors.text,
+        fontSize: 15.5,
+        fontWeight: FontWeight.w600,
+        height: 1.2,
+      ),
+    );
+
     final content = AnimatedContainer(
       duration: const Duration(milliseconds: 120),
       margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      constraints: const BoxConstraints(minHeight: 96),
+      constraints: BoxConstraints(minHeight: widget.showCovers ? 114 : 96),
       decoration: BoxDecoration(
         color: widget.selected && !widget.compact
             ? ExpeditusColors.surfaceAlt
@@ -108,9 +131,25 @@ class _VideoRowState extends State<VideoRow> {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (widget.showCovers) ...[
+            SizedBox(
+              width: widget.compact ? 120 : 160,
+              child: AspectRatio(
+                aspectRatio: 16 / 9,
+                child: VideoCover(
+                  key: ValueKey('video-cover-${video.id}'),
+                  cache: widget.coverCache,
+                  video: video,
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+          ],
           Container(
             width: 3,
-            height: showDescription ? 58 : 40,
+            height: widget.showCovers
+                ? (widget.compact ? 68 : 90)
+                : (showDescription ? 58 : 40),
             margin: const EdgeInsets.only(top: 2),
             decoration: BoxDecoration(
               color: dimmed ? accent.withValues(alpha: 0.35) : accent,
@@ -166,30 +205,39 @@ class _VideoRowState extends State<VideoRow> {
                         ),
                       ),
                     ],
-                    const Spacer(),
-                    Text(
-                      dateLabel,
-                      style: const TextStyle(
-                        color: ExpeditusColors.muted,
-                        fontSize: 11,
+                    Expanded(
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: Text(
+                          dateLabel,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: ExpeditusColors.muted,
+                            fontSize: 11,
+                          ),
+                        ),
                       ),
                     ),
                   ],
                 ),
                 const SizedBox(height: 2),
-                Text(
-                  video.title,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: dimmed
-                        ? ExpeditusColors.muted
-                        : ExpeditusColors.text,
-                    fontSize: 15.5,
-                    fontWeight: FontWeight.w600,
-                    height: 1.2,
-                  ),
-                ),
+                widget.showCovers
+                    ? Container(
+                        key: ValueKey('video-title-band-${video.id}'),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: ExpeditusColors.surfaceAlt.withValues(
+                            alpha: 0.55,
+                          ),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: titleText,
+                      )
+                    : titleText,
                 if (showDescription) ...[
                   const SizedBox(height: 3),
                   Text(

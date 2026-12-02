@@ -39,7 +39,7 @@ class _HomeScreenState extends State<HomeScreen> {
   final ScrollController _scrollController = ScrollController();
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
 
-  static const double _rowHeight = 112;
+  double get _rowHeight => widget.state.showCovers ? 120 : 112;
 
   @override
   void initState() {
@@ -1198,6 +1198,8 @@ class _FeedView extends StatelessWidget {
       compact: compact,
       selected: index == state.selected,
       hideDescription: state.hideDescriptions,
+      showCovers: state.showCovers,
+      coverCache: state.coverCache,
       onTap: () {
         state.select(index);
         onSelect();

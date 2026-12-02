@@ -89,8 +89,11 @@ class _VideoCoverState extends State<VideoCover> {
   }
 
   Widget _placeholder() {
-    return ColoredBox(
-      color: ExpeditusColors.surfaceAlt,
+    return Container(
+      decoration: BoxDecoration(
+        color: ExpeditusColors.surfaceAlt,
+        border: Border.all(color: ExpeditusColors.border),
+      ),
       child: Center(
         child: Icon(
           Icons.movie_outlined,
