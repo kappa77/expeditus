@@ -92,7 +92,14 @@ class CoverCache {
     File? temporary;
     try {
       final response = await _client.get(uri).timeout(timeout);
-      if (response.statusCode != 200 || response.bodyBytes.isEmpty) {
+      final contentType = response.headers['content-type'] ?? '';
+      // A captive portal answers 200 with HTML: saving that as a cover would
+      // leave a file that never decodes and is never downloaded again.
+      final notAnImage =
+          contentType.isNotEmpty && !contentType.startsWith('image/');
+      if (response.statusCode != 200 ||
+          response.bodyBytes.isEmpty ||
+          notAnImage) {
         _failed.add(name);
         return null;
       }

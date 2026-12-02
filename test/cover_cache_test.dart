@@ -90,6 +90,22 @@ void main() {
     expect(urls, hasLength(1));
   });
 
+  test('una risposta non immagine non lascia una copertina rotta', () async {
+    final cache = cacheFor(
+      temp,
+      respond: (_) async => http.Response(
+        '<html>accedi al wifi</html>',
+        200,
+        headers: {'content-type': 'text/html'},
+      ),
+    );
+
+    expect(await cache.ensure('v1', _url), isNull);
+    expect(await File(p.join(temp.path, 'v1.jpg')).exists(), isFalse);
+    expect(await cache.ensure('v1', _url), isNull);
+    expect(urls, hasLength(1));
+  });
+
   test('la cartella con più di maxEntries file espelle i più vecchi', () async {
     final cache = cacheFor(temp, maxEntries: 2);
 
