@@ -420,7 +420,7 @@ flutter run -d <android-device>
 
 The main manifest declares `INTERNET`, the data-sync and media-playback foreground-service permissions, and `POST_NOTIFICATIONS`. `DownloadKeepAlive` starts `DownloadService` while a video download runs; the service keeps the process alive and shows a low-priority notification. `PlaybackKeepAlive` starts `PlaybackService` (`mediaPlayback`, `stopWithTask=true`) while a video is expected to keep playing in the background. A download that does not survive process death is reset to `none` on the next launch.
 
-The Android build hides Windows-only update entries. It uses the adaptive icon and dark launch background under `android/app/src/main/res`. Release APKs need a release signing configuration before distribution.
+The Android build hides Windows-only update entries. It uses the adaptive icon and dark launch background under `android/app/src/main/res`. Release APKs are signed with a key stored as repository secrets (`EXEDITUS_KEYSTORE_BASE64`, `EXEDITUS_KEYSTORE_PASSWORD`, `EXEDITUS_KEY_ALIAS`) and restored by the workflow into the runner's temp folder; the job fails before building when one is missing. Locally, `android/key.properties` (git-ignored) provides `storeFile`, `storePassword` and `keyAlias`; without it the release build type keeps the debug key.
 
 ## One-click installer
 

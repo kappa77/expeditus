@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.6.1
+
+### Fixed
+
+- Android: release APKs are signed with a stable release key, so an update
+  installs over the installed app instead of requiring an uninstall that lost
+  the registered channels. The first release signed this way still needs one
+  last uninstall; the channels can be re-imported from the Google Takeout CSV.
+
 ## 2.6.0
 
 ### Added

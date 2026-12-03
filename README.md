@@ -77,7 +77,7 @@ flutter build apk --release
 adb install build/app/outputs/flutter-apk/app-release.apk
 ```
 
-Configure a release signing key before distributing the APK. Updates on Android are installed manually (or through a store later); the GitHub update entry is Windows-only.
+Release APKs are signed with a release key kept as repository secrets (`EXEDITUS_KEYSTORE_BASE64`, `EXEDITUS_KEYSTORE_PASSWORD`, `EXEDITUS_KEY_ALIAS`), so an update installs over the installed app. A local `flutter build apk --release` reads the same key from `android/key.properties` (`storeFile`, `storePassword`, `keyAlias`); without that file it falls back to the debug key, and an APK built that way cannot update one installed from GitHub Releases, or the other way round. Updates on Android are installed manually (or through a store later); the GitHub update entry is Windows-only.
 
 ## First run
 

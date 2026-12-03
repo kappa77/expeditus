@@ -92,7 +92,28 @@ jobs:
       - name: Flutter dependencies
         run: flutter pub get
 
+      - name: Restore release keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.EXEDITUS_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.EXEDITUS_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.EXEDITUS_KEY_ALIAS }}
+        run: |
+          missing=""
+          for pair in "EXEDITUS_KEYSTORE_BASE64=$KEYSTORE_BASE64" "EXEDITUS_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" "EXEDITUS_KEY_ALIAS=$KEY_ALIAS"; do
+            name="${pair%%=*}"
+            if [[ -z "${pair#*=}" ]]; then missing="$missing $name"; fi
+          done
+          if [[ -n "$missing" ]]; then
+            echo "::error::Missing repository secrets:$missing. Without the release key the APK could not update the installed app."
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > "$RUNNER_TEMP/expeditus-release.jks"
+
       - name: Build Android APK
+        env:
+          EXEDITUS_KEYSTORE_FILE: ${{ runner.temp }}/expeditus-release.jks
+          EXEDITUS_KEYSTORE_PASSWORD: ${{ secrets.EXEDITUS_KEYSTORE_PASSWORD }}
+          EXEDITUS_KEY_ALIAS: ${{ secrets.EXEDITUS_KEY_ALIAS }}
         run: |
           if [[ -n "$APP_VERSION" ]]; then
             flutter build apk --release --dart-define="APP_VERSION=$APP_VERSION"
