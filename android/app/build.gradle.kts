@@ -1,8 +1,28 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
+
+// Release signing. A local build reads android/key.properties (git-ignored); CI
+// gets the same values from the EXEDITUS_KEYSTORE_* variables set by the release
+// workflow. Without either source the release build keeps the debug key, so
+// `flutter run --release` and builds made without the key keep working.
+val keystoreProperties = Properties().apply {
+    val propertiesFile = rootProject.file("key.properties")
+    if (propertiesFile.exists()) FileInputStream(propertiesFile).use { load(it) }
+}
+val releaseStoreFile =
+    keystoreProperties["storeFile"]?.toString() ?: System.getenv("EXEDITUS_KEYSTORE_FILE")
+val releaseStorePassword =
+    keystoreProperties["storePassword"]?.toString() ?: System.getenv("EXEDITUS_KEYSTORE_PASSWORD")
+val releaseKeyAlias =
+    keystoreProperties["keyAlias"]?.toString() ?: System.getenv("EXEDITUS_KEY_ALIAS")
+val hasReleaseKey =
+    releaseStoreFile != null && releaseStorePassword != null && releaseKeyAlias != null
 
 android {
     namespace = "com.kappa77.expeditus"
@@ -29,11 +49,20 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        if (hasReleaseKey) {
+            create("release") {
+                storeFile = releaseStoreFile?.let { file(it) }
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseStorePassword
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (hasReleaseKey) "release" else "debug")
         }
     }
 }
