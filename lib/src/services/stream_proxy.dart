@@ -20,10 +20,25 @@ import 'dart:math' as math;
 /// proxy asks for a fresh URL through [publish]'s `refresh` callback and
 /// continues from the same offset.
 class StreamProxy {
-  StreamProxy({this.chunkSize = defaultChunkSize, this.onLog});
+  StreamProxy({
+    this.chunkSize = defaultChunkSize,
+    this.prefetch = true,
+    this.prefetchAfter = defaultPrefetchAfter,
+    this.onLog,
+  });
 
   /// Optional diagnostics sink, used by tests and ad-hoc probes.
   final void Function(String message)? onLog;
+
+  /// Resolves the next signed URL while the current one is still serving
+  /// bytes, so a window boundary does not stall the player.
+  final bool prefetch;
+
+  /// Bytes a URL serves before the next one is resolved in the background.
+  /// The fresh URL is held until the current one refuses a range.
+  final int prefetchAfter;
+
+  static const defaultPrefetchAfter = 2 * 1024 * 1024;
 
   /// Bytes requested upstream per call.
   ///
@@ -170,6 +185,7 @@ class StreamProxy {
       while (true) {
         final remaining = wanted.end == null ? null : wanted.end! - cursor + 1;
         if (remaining != null && remaining <= 0) break;
+        if (prefetch) source.considerPrefetch(prefetchAfter);
         final span = math.min<int>(chunkSize, remaining ?? chunkSize);
         final result = await _requestRange(
           client,
@@ -208,7 +224,7 @@ class StreamProxy {
           await for (final chunk in origin) {
             final allowed = wanted.end == null
                 ? chunk.length
-                : math.min(chunk.length, wanted.end! - cursor + 1);
+                : math.min<int>(chunk.length, wanted.end! - cursor + 1);
             if (allowed <= 0) break;
             response.add(
               allowed == chunk.length ? chunk : chunk.sublist(0, allowed),
@@ -223,6 +239,7 @@ class StreamProxy {
           break;
         }
         written += served;
+        source.noteServed(served);
         if (served == 0) break;
         if (wanted.end != null && cursor > wanted.end!) break;
         if (source.total != null && cursor >= source.total!) break;
@@ -287,15 +304,15 @@ class StreamProxy {
         last = math.min<int>(last, start + math.max<int>(_minChunkSize, span ~/ 2) - 1);
         continue;
       }
-      if (refreshes >= _maxRefreshes || !await source.canRefresh()) {
+      if (refreshes >= _maxRefreshes) {
         _log('403 at $start-$last, no refresh left (refreshes=$refreshes)');
         source.markExhausted(start);
         return _RangeResult.refused(response.statusCode);
       }
       refreshes++;
       await response.listen(null).cancel();
-      _log('403 at $start-$last, refreshing signed URL (#$refreshes)');
-      if (!await source.refresh()) {
+      _log('403 at $start-$last, needing a fresh URL (#$refreshes)');
+      if (!await source.refreshNow()) {
         source.markExhausted(start);
         return _RangeResult.refused(HttpStatus.forbidden);
       }
@@ -368,22 +385,6 @@ class StreamProxy {
   }
 }
 
-class _RangeResult {
-  const _RangeResult.response(HttpClientResponse this.response) : status = null;
-
-  const _RangeResult.refused(int this.status) : response = null;
-
-  final HttpClientResponse? response;
-  final int? status;
-}
-
-class _WantedRange {
-  const _WantedRange(this.start, this.end);
-
-  final int start;
-  final int? end;
-}
-
 class _Source {
   _Source(this.uri, this.contentType, this._refresh)
     : total = int.tryParse(uri.queryParameters['clen'] ?? '');
@@ -391,11 +392,18 @@ class _Source {
   Uri uri;
   final String contentType;
   final Future<Uri?> Function()? _refresh;
-  DateTime? _lastRefresh;
 
   /// Total size. googlevideo URLs carry it in `clen`; otherwise it is learned
   /// from the first `content-range` response.
   int? total;
+
+  /// Bytes this signed URL has served since the URL was (re)adopted.
+  int _served = 0;
+
+  /// A URL resolved ahead of time, waiting to replace [uri].
+  Uri? _pendingUri;
+  int? _pendingTotal;
+  Future<bool>? _prefetching;
 
   /// Offset from which a refresh could not unblock the stream. Requests at or
   /// past it fail fast instead of resolving the video again on every attempt.
@@ -411,25 +419,60 @@ class _Source {
 
   void clearExhausted() => _exhaustedFrom = null;
 
-  /// False when there is no way to refresh, or when refreshing again right
-  /// after the previous one would only hammer the resolver.
-  Future<bool> canRefresh() async {
-    if (_refresh == null) return false;
-    final last = _lastRefresh;
-    return last == null ||
-        DateTime.now().difference(last) >= const Duration(seconds: 2);
+  void noteServed(int bytes) => _served += bytes;
+
+  /// Starts resolving the next URL once this one has served [after] bytes.
+  ///
+  /// The signed URL may refuse the next range at any point, and resolving a
+  /// replacement takes a moment; the fresh URL is held until it is needed, so
+  /// the boundary costs one round trip instead of a full resolution.
+  void considerPrefetch(int after) {
+    if (_refresh == null ||
+        _prefetching != null ||
+        _pendingUri != null ||
+        _served < after) {
+      return;
+    }
+    _prefetching = _resolve();
+    // Keep the future only while it runs; the URL itself is the hand-off.
+    unawaited(
+      _prefetching!.whenComplete(() {
+        if (_prefetching != null && _pendingUri == null) _prefetching = null;
+      }),
+    );
   }
 
-  /// Replaces the signed URL with a fresh one for the same media.
-  Future<bool> refresh() async {
+  Future<bool> _resolve() async {
     final refresh = _refresh;
     if (refresh == null) return false;
-    _lastRefresh = DateTime.now();
     final fresh = await refresh();
     if (fresh == null) return false;
-    uri = fresh;
-    total = int.tryParse(fresh.queryParameters['clen'] ?? '') ?? total;
+    _pendingUri = fresh;
+    _pendingTotal = int.tryParse(fresh.queryParameters['clen'] ?? '');
     return true;
+  }
+
+  /// Makes the prefetched URL current. Returns false when none is ready.
+  bool adoptPending() {
+    final fresh = _pendingUri;
+    if (fresh == null) return false;
+    uri = fresh;
+    _pendingUri = null;
+    final pendingTotal = _pendingTotal;
+    _pendingTotal = null;
+    if (pendingTotal != null) total = pendingTotal;
+    _served = 0;
+    _prefetching = null;
+    return true;
+  }
+
+  /// Uses a prefetched URL when there is one, otherwise resolves one now.
+  Future<bool> refreshNow() async {
+    final running = _prefetching;
+    if (running != null) await running;
+    if (adoptPending()) return true;
+    final resolved = await _resolve();
+    return resolved && adoptPending();
   }
 
   void learnTotal(String? contentRange) {
@@ -437,4 +480,20 @@ class _Source {
     final match = RegExp(r'/(\d+)\s*$').firstMatch(contentRange);
     if (match != null) total = int.parse(match.group(1)!);
   }
+}
+
+class _RangeResult {
+  const _RangeResult.response(HttpClientResponse this.response) : status = null;
+
+  const _RangeResult.refused(int this.status) : response = null;
+
+  final HttpClientResponse? response;
+  final int? status;
+}
+
+class _WantedRange {
+  const _WantedRange(this.start, this.end);
+
+  final int start;
+  final int? end;
 }

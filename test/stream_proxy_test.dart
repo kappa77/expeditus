@@ -9,12 +9,15 @@ import 'package:flutter_test/flutter_test.dart';
 /// affected videos: `HEAD`, no `Range` and open-ended ranges answer 403, a
 /// bounded range answers 206.
 class _Origin {
-  _Origin(this.total);
+  _Origin(this.total, {List<String>? events})
+    : events = events ?? <String>[];
 
   final int total;
   final requests = <({String method, String? range})>[];
   int served = 0;
   int budget = 0; // 0 = unlimited
+  /// Order of interesting events, for prefetch assertions.
+  final List<String> events;
   /// The origin refuses any range whose end reaches this offset, like the
   /// per-URL window googlevideo has. 0 = unlimited.
   int refuseEndAt = 0;
@@ -33,10 +36,12 @@ class _Origin {
       final pastWindow = match != null &&
           refuseEndAt > 0 &&
           int.parse(match.group(2)!) >= refuseEndAt;
-      if (request.method != 'GET' ||
+      final refused = request.method != 'GET' ||
           match == null ||
           (budget > 0 && served >= budget) ||
-          pastWindow) {
+          pastWindow;
+      if (refused) events.add('refused');
+      if (refused) {
         request.response.statusCode = HttpStatus.forbidden;
         request.response.contentLength = 0;
         await request.response.close();
@@ -337,6 +342,71 @@ void main() {
       afterFirst,
       reason: 'the same exhausted offset must not resolve the video again',
     );
+  });
+
+  test('the next URL is resolved before the current one runs out', () async {
+    final events = <String>[];
+    final first = _Origin(20000, events: events)..refuseEndAt = 8000;
+    final second = _Origin(20000, events: events);
+    for (final origin in [first, second]) {
+      await origin.start();
+      addTearDown(origin.stop);
+    }
+    proxy = StreamProxy(chunkSize: 1000, prefetchAfter: 2000);
+    final local = await proxy.publish(
+      first.uri,
+      contentType: 'video/mp4',
+      refresh: () async {
+        events.add('refresh');
+        return second.uri;
+      },
+    );
+
+    final response = await _fetch(local, range: 'bytes=0-9999');
+
+    expect(response.status, 206);
+    expect(response.body, hasLength(10000));
+    expect(
+      events,
+      containsAllInOrder(<String>['refresh', 'refused']),
+      reason: 'the resolve must run while the current URL still serves',
+    );
+    expect(events.where((e) => e == 'refresh'), hasLength(1));
+  });
+
+  test('without prefetch the URL is resolved only after a refusal', () async {
+    final events = <String>[];
+    final fresh = _Origin(20000, events: events);
+    await fresh.start();
+    addTearDown(fresh.stop);
+    final source = _Origin(20000, events: events);
+    await source.start();
+    addTearDown(source.stop);
+    final noPrefetch = StreamProxy(
+      chunkSize: 1000,
+      prefetch: false,
+    );
+    addTearDown(noPrefetch.close);
+    source.refuseEndAt = 4000;
+    final local = await noPrefetch.publish(
+      source.uri,
+      contentType: 'video/mp4',
+      refresh: () async {
+        events.add('refresh');
+        return fresh.uri;
+      },
+    );
+
+    final response = await _fetch(local, range: 'bytes=0-5999');
+
+    expect(response.status, 206);
+    expect(response.body, hasLength(6000));
+    expect(
+      events,
+      containsAllInOrder(<String>['refused', 'refresh']),
+      reason: 'without prefetch the wait happens on the refusal',
+    );
+    expect(events.where((e) => e == 'refresh'), hasLength(1));
   });
 
   test('an unknown token is a 404', () async {
