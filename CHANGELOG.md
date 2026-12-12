@@ -1,5 +1,17 @@
 # Changelog
 
+## 2.7.2
+
+### Fixed
+
+- Playback: a rendition whose signed URL cannot serve the whole video now
+  falls back to a smaller one and continues from the current position instead
+  of stopping part way. For example, a 73-second video whose 1080p URL served
+  14 of its 18 MiB froze at about 1:04; it now plays to the end after stepping
+  down to a rendition that fits. The missing bytes do not exist for that
+  rendition: the proxy cannot recover them, so the only way to finish is a
+  smaller stream.
+
 ## 2.7.1
 
 ### Changed
