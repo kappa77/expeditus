@@ -1,5 +1,33 @@
 # Changelog
 
+## 2.7.0
+
+### Added
+
+- Playback: progressive streams are opened through a local loopback proxy.
+  Every request is rewritten into a bounded byte range and successive ranges
+  are chained into one continuous response, so the player keeps absolute
+  offsets and seeking works. When a signed URL has served its window, the proxy
+  asks for a fresh one and retries the same offset.
+- Seeking: a jump that cannot start playing reopens the media at the requested
+  position, and a jump that lands at the end of the file (containers whose seek
+  index sits at the end) is recovered at the requested point. When the position
+  is not available at all, the player shows the usual recoverable error instead
+  of staying frozen or jumping to the end.
+- A live Windows probe for bookmark and +/-10-second seeks, plus a 10-minute
+  skip, with an optional resolution cap.
+
+### Fixed
+
+- "Video <id> returned 403 (stream: <itag>)" for videos whose media URLs
+  reject `HEAD`, a `GET` without `Range`, and open-ended ranges: stream
+  probing now uses a one-byte ranged `GET`, and playback uses bounded ranges.
+- Split streams (video-only plus separate audio) no longer lose their audio
+  track: the external audio is proxied like the video, and ranges that would
+  run past a file or past a signed URL's window are resized instead of
+  rejected.
+- The version fallback used by local builds matches the published version.
+
 ## 2.6.1
 
 ### Fixed
