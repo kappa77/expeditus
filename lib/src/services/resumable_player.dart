@@ -368,6 +368,12 @@ class ResumablePlayer extends Player {
     }
   }
 
+  /// Reopens the current media at its position, resolving a fresh URL.
+  ///
+  /// Used when the stream cannot continue as it is, for example when the
+  /// signed URL stopped serving and a lower rendition is needed.
+  Future<void> recoverNow() => _recover();
+
   Future<void> _recover({Duration? at}) async {
     if (_disposed ||
         _recovering ||

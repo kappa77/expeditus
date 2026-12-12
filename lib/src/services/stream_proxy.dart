@@ -74,13 +74,14 @@ class StreamProxy {
     Uri source, {
     required String contentType,
     Future<Uri?> Function()? refresh,
+    void Function()? onExhausted,
   }) async {
     if (_closed) throw StateError('Stream proxy closed');
     final server = await (_server != null
         ? Future.value(_server!)
         : _starting ??= _bind());
     final token = _newToken();
-    _sources[token] = _Source(source, contentType, refresh);
+    _sources[token] = _Source(source, contentType, refresh, onExhausted);
     // A long session can re-resolve on every recovery; keep the registry small.
     while (_sources.length > 32) {
       _sources.remove(_sources.keys.first);
@@ -386,12 +387,17 @@ class StreamProxy {
 }
 
 class _Source {
-  _Source(this.uri, this.contentType, this._refresh)
+  _Source(this.uri, this.contentType, this._refresh, this._onExhausted)
     : total = int.tryParse(uri.queryParameters['clen'] ?? '');
 
   Uri uri;
   final String contentType;
   final Future<Uri?> Function()? _refresh;
+
+  /// Called once when this media cannot be served past the signed URL window,
+  /// so the caller can continue with a rendition that fits.
+  final void Function()? _onExhausted;
+  bool _exhaustionReported = false;
 
   /// Total size. googlevideo URLs carry it in `clen`; otherwise it is learned
   /// from the first `content-range` response.
@@ -415,6 +421,9 @@ class _Source {
   void markExhausted(int start) {
     final current = _exhaustedFrom;
     _exhaustedFrom = current == null || start < current ? start : current;
+    if (_exhaustionReported) return;
+    _exhaustionReported = true;
+    _onExhausted?.call();
   }
 
   void clearExhausted() => _exhaustedFrom = null;

@@ -34,6 +34,8 @@ class PlayerPage extends StatefulWidget {
     required this.video,
     required this.state,
     this.resolver,
+    this.initialMaxHeight,
+    this.onStreamResolved,
   });
 
   final VideoItem video;
@@ -41,6 +43,13 @@ class PlayerPage extends StatefulWidget {
 
   /// Injection point for tests. Defaults to the real YouTube extractor.
   final Future<ResolvedStream> Function(String videoId)? resolver;
+
+  /// Starting rendition cap for probes. Production starts at the platform
+  /// default and steps down when a stream cannot be served to the end.
+  final int? initialMaxHeight;
+
+  /// Reports each resolved stream, for live probes and diagnostics.
+  final void Function(ResolvedStream stream)? onStreamResolved;
 
   @override
   State<PlayerPage> createState() => _PlayerPageState();
@@ -51,6 +60,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   late final VideoController _controller;
   late final StreamResolver _streamResolver;
   late final StreamProxy _streamProxy;
+
+  /// Highest rendition allowed for this playback. It only ever decreases, so a
+  /// stream that fits replaces one that cannot be served to the end.
+  int? _qualityCeiling;
   late final LoudnessAnalyzer _loudnessAnalyzer = LoudnessAnalyzer();
   final List<StreamSubscription<dynamic>> _subscriptions = [];
   List<SponsorSegment> _segments = const [];
@@ -103,6 +116,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     HardwareKeyboard.instance.addHandler(_handleGlobalKey);
     _streamResolver = StreamResolver(languageCode: _preferredAudioLanguage());
+    // A rendition whose signed URL cannot serve the whole video makes the
+    // stream stop part way; each exhaustion steps down to a smaller one.
+    _qualityCeiling = widget.initialMaxHeight ?? (isAndroid ? 720 : null);
     _streamProxy = StreamProxy(
       onLog: (message) {
         // Debug-only: field builds have no logging, and stream windows are the
@@ -385,16 +401,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     if (resolve != null) {
       stream = await resolve(widget.video.id);
     } else {
-      final maxHeight = switch (attempt) {
-        >= 3 => isAndroid ? 360 : 480,
-        2 => isAndroid ? 480 : 720,
-        _ => null,
-      };
-      stream = await _streamResolver.resolveVideo(
-        widget.video.id,
-        maxHeight: maxHeight,
-        preferMuxed: attempt >= 3,
-      );
+      stream = await _resolveWithCeiling();
     }
     if (!mounted) throw StateError('Player closed');
     final mediaUri = await _playbackUri(stream);
@@ -434,6 +441,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       stream.url,
       contentType: mimeTypeForStreamKind(stream.kind),
       refresh: _freshVideoUrl,
+      onExhausted: _onStreamExhausted,
     );
   }
 
@@ -448,8 +456,41 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   }
 
   Future<ResolvedStream> _resolveStream() {
-    final resolve = widget.resolver ?? _streamResolver.resolveVideo;
-    return resolve(widget.video.id);
+    final resolve = widget.resolver;
+    if (resolve != null) return resolve(widget.video.id);
+    return _resolveWithCeiling();
+  }
+
+  Future<ResolvedStream> _resolveWithCeiling() async {
+    final ceiling = _qualityCeiling;
+    final stream = await _streamResolver.resolveVideo(
+      widget.video.id,
+      maxHeight: ceiling,
+      preferMuxed: ceiling != null && ceiling <= 360,
+    );
+    widget.onStreamResolved?.call(stream);
+    return stream;
+  }
+
+  /// Steps down one rendition when the current one cannot serve the video to
+  /// the end and reopens at the current position. A lower rendition needs
+  /// fewer bytes per second, so it fits in the window that is available.
+  void _onStreamExhausted() {
+    if (!mounted) return;
+    final next = _nextLowerHeight(_qualityCeiling);
+    if (next == null || next == _qualityCeiling) return;
+    _qualityCeiling = next;
+    unawaited(_player.recoverNow());
+  }
+
+  static int? _nextLowerHeight(int? current) {
+    const ladder = <int>[1080, 720, 480, 360, 144];
+    // A desktop playback without a cap is already the best H.264 rendition,
+    // so the first fallback skips straight past it.
+    if (current == null) return 720;
+    final index = ladder.indexOf(current);
+    if (index < 0) return ladder.last;
+    return index + 1 < ladder.length ? ladder[index + 1] : null;
   }
 
   Future<Uri?> _freshVideoUrl() async {
