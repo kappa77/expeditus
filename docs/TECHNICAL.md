@@ -146,6 +146,25 @@ selected an audio-only stream. Split streams from the Android player request
 can return HTTP 403 when consumed by mpv, so a muxed stream is always used when
 one is available.
 
+Some googlevideo URLs only accept one request shape: `HEAD`, a `GET` without a
+`Range` header and an open-ended range (`bytes=N-`) answer 403, while a bounded
+range (`bytes=N-M`) is served. The extractor probes streams with `HEAD`, so
+those videos failed before playback even started;
+`RangedHeadHttpClient` replaces the probe with a one-byte ranged `GET`. For
+playback the page opens progressive streams through `StreamProxy`, a loopback
+server that rewrites every request into a bounded range and chains successive
+ranges into one continuous response, so the player keeps absolute byte offsets
+and seeks work. When a signed URL has served its window it answers 403; the
+proxy then resolves a fresh URL through the page and retries the same offset,
+and marks the source exhausted when that does not help, so the resolver is not
+called in a loop. The audio track is proxied the same way.
+
+A single signed URL does not necessarily cover the whole file: for some videos
+the origin serves only its first part (roughly the first minute) and a fresh URL
+starts over from the same part. Playback then stops at that limit after the
+buffered part; seeking inside the reachable part keeps working. HLS is opened
+directly because its playlists need their own rewriting.
+
 `ResumablePlayer` keeps a stable position independently of native clock resets.
 The standard video controls and fullscreen controls use the same play/pause/seek
 overrides. Before resuming a remote stream paused for at least two minutes, or

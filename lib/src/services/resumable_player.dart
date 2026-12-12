@@ -81,6 +81,7 @@ class ResumablePlayer extends Player {
       Duration(seconds: 5),
     ],
     this.decoderRecoveryDelay = const Duration(seconds: 2),
+    this.seekVerifyAfter = const Duration(seconds: 6),
     this.playbackPolicy,
   }) : _clock = clock ?? DateTime.now,
        _sleep = sleep ?? _delayed {
@@ -125,6 +126,12 @@ class ResumablePlayer extends Player {
   late final StreamSubscription<PlayerLog> _logSubscription;
   Timer? _healthTimer;
   Timer? _decoderRecoveryTimer;
+  Timer? _seekVerifyTimer;
+
+  /// How long a seek may take to show progress before it is reported as
+  /// unavailable. Some signed URLs cannot serve the bytes a long jump needs,
+  /// and libmpv otherwise stays silent with a frozen position.
+  final Duration seekVerifyAfter;
 
   Media? _media;
   Duration _position = Duration.zero;
@@ -361,7 +368,7 @@ class ResumablePlayer extends Player {
     }
   }
 
-  Future<void> _recover() async {
+  Future<void> _recover({Duration? at}) async {
     if (_disposed ||
         _recovering ||
         _opening ||
@@ -386,7 +393,7 @@ class ResumablePlayer extends Player {
     _recoveriesSinceProgress++;
 
     final generation = _generation;
-    final target = state.position > _position ? state.position : _position;
+    final target = at ?? (state.position > _position ? state.position : _position);
     _recovering = true;
     _opening = true;
     _decoderRecoveryTimer?.cancel();
@@ -551,6 +558,8 @@ class ResumablePlayer extends Player {
     _recoveryFuture = null;
     _decoderRecoveryTimer?.cancel();
     _decoderRecoveryTimer = null;
+    _seekVerifyTimer?.cancel();
+    _seekVerifyTimer = null;
     _media = playable is Media ? playable : null;
     _position = _media?.start ?? Duration.zero;
     _pendingPosition = _position > Duration.zero ? _position : null;
@@ -654,6 +663,8 @@ class ResumablePlayer extends Player {
     _pausedAt ??= _clock();
     _decoderRecoveryTimer?.cancel();
     _decoderRecoveryTimer = null;
+    _seekVerifyTimer?.cancel();
+    _seekVerifyTimer = null;
     _recoveryFuture = null;
     _setRecovery(const StreamRecoveryStatus.idle());
     return super.pause();
@@ -676,6 +687,44 @@ class ResumablePlayer extends Player {
     _graceUntil = _clock().add(seekGrace);
     _setRecovery(const StreamRecoveryStatus.idle());
     await super.seek(duration);
+    _verifySeek(duration);
+  }
+
+  /// Reopens the media at [target] when a seek cannot start playing.
+  ///
+  /// libmpv keeps the old position when the bytes a jump needs are not
+  /// available, and the stall watchdog would wait its full grace before doing
+  /// anything. Reopening resolves a fresh URL for the seek position; if that
+  /// cannot play either, the normal recovery attempts surface the error.
+  void _verifySeek(Duration target, {int attempt = 0}) {
+    _seekVerifyTimer?.cancel();
+    _seekVerifyTimer = Timer(seekVerifyAfter, () {
+      _seekVerifyTimer = null;
+      if (_disposed || _opening || _recovering) return;
+      // A paused player is not expected to advance.
+      if (_pausedAt != null || !isPlaybackIntended) return;
+      final position = state.position;
+      // Some containers keep their seek index at the end of the file. When that
+      // part is unreachable, libmpv falls back to the end of the video instead
+      // of the requested position; recover at the requested point rather than
+      // leaving the user at the end.
+      final duration = state.duration;
+      final jumpedPast =
+          position > target + const Duration(seconds: 10) &&
+          target < duration - const Duration(seconds: 10);
+      if (jumpedPast) {
+        unawaited(_recover(at: target));
+        return;
+      }
+      if (position > target + const Duration(milliseconds: 750)) return;
+      // Buffering means bytes are still arriving, but the seek may simply be
+      // out of reach: allow a couple of extra windows, then reopen.
+      if (state.buffering && attempt < 2) {
+        _verifySeek(target, attempt: attempt + 1);
+        return;
+      }
+      unawaited(_recover(at: target));
+    });
   }
 
   @override
@@ -692,6 +741,8 @@ class ResumablePlayer extends Player {
     _pausedAt ??= _clock();
     _decoderRecoveryTimer?.cancel();
     _decoderRecoveryTimer = null;
+    _seekVerifyTimer?.cancel();
+    _seekVerifyTimer = null;
     _recoveryFuture = null;
     _setRecovery(const StreamRecoveryStatus.idle());
     return super.stop();
@@ -717,6 +768,7 @@ class ResumablePlayer extends Player {
     ++_generation;
     _healthTimer?.cancel();
     _decoderRecoveryTimer?.cancel();
+    _seekVerifyTimer?.cancel();
     await Future.wait([
       _positionSubscription.cancel(),
       _durationSubscription.cancel(),

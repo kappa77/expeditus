@@ -131,6 +131,81 @@ void main() {
     await player.pause();
   }
 
+  group('verifica del seek', () {
+    ResumablePlayer build({Duration verifyAfter = const Duration(milliseconds: 50)}) {
+      return ResumablePlayer(
+        platformPlayer: decoder,
+        clock: () => now,
+        canPlay: () => foreground,
+        canRefresh: () => refreshAllowed,
+        onRefreshError: errors.add,
+        stallAfter: null,
+        seekVerifyAfter: verifyAfter,
+        recoveryDelays: const [Duration.zero],
+        refreshMedia: (position, attempt) async {
+          refreshed.add(position);
+          return Media('https://example.com/renewed.m3u8', start: position);
+        },
+      );
+    }
+
+    test('un seek che non avanza riapre al target invece di restare fermo',
+        () async {
+      final seeker = build();
+      addTearDown(seeker.dispose);
+      await seeker.open(Media('https://example.com/video.m3u8'));
+      await seeker.play();
+      decoder.report(const Duration(seconds: 5));
+      await _flush();
+
+      unawaited(seeker.seek(const Duration(minutes: 10)));
+      await _flush();
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      await _settle();
+
+      expect(
+        seeker.recovery.value.phase,
+        isNot(StreamRecoveryPhase.failed),
+        reason: 'the first try must reopen, not give up',
+      );
+      expect(refreshed, contains(const Duration(minutes: 10)));
+      expect(errors, isEmpty);
+    });
+
+    test('un seek che riparte non riapre il media', () async {
+      final seeker = build();
+      addTearDown(seeker.dispose);
+      await seeker.open(Media('https://example.com/video.m3u8'));
+      await seeker.play();
+
+      unawaited(seeker.seek(const Duration(seconds: 30)));
+      decoder.report(const Duration(seconds: 32));
+      await _flush();
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      await _settle();
+
+      expect(seeker.recovery.value.phase, StreamRecoveryPhase.idle);
+      expect(refreshed, isEmpty);
+      expect(errors, isEmpty);
+    });
+
+    test('un seek a player in pausa non riapre il media', () async {
+      final seeker = build();
+      addTearDown(seeker.dispose);
+      await seeker.open(Media('https://example.com/video.m3u8'));
+      await seeker.pause();
+
+      unawaited(seeker.seek(const Duration(minutes: 5)));
+      await _flush();
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      await _settle();
+
+      expect(seeker.recovery.value.phase, StreamRecoveryPhase.idle);
+      expect(refreshed, isEmpty);
+      expect(errors, isEmpty);
+    });
+  });
+
   test('una pausa lunga rinnova lo stream al millisecondo fermato', () async {
     await pausedAt137();
     now = now.add(const Duration(hours: 7));

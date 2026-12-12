@@ -12,6 +12,7 @@ import '../services/loudness_analyzer.dart';
 import '../services/playback_keep_alive.dart';
 import '../services/resumable_player.dart';
 import '../services/stream_playback_policy.dart';
+import '../services/stream_proxy.dart';
 import '../services/stream_resolver.dart';
 import '../state/app_state.dart';
 import '../state/cast_controller.dart';
@@ -49,6 +50,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   late final ResumablePlayer _player;
   late final VideoController _controller;
   late final StreamResolver _streamResolver;
+  late final StreamProxy _streamProxy;
   late final LoudnessAnalyzer _loudnessAnalyzer = LoudnessAnalyzer();
   final List<StreamSubscription<dynamic>> _subscriptions = [];
   List<SponsorSegment> _segments = const [];
@@ -101,6 +103,16 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     HardwareKeyboard.instance.addHandler(_handleGlobalKey);
     _streamResolver = StreamResolver(languageCode: _preferredAudioLanguage());
+    _streamProxy = StreamProxy(
+      onLog: (message) {
+        // Debug-only: field builds have no logging, and stream windows are the
+        // hardest thing to diagnose from a bug report.
+        assert(() {
+          debugPrint('StreamProxy: $message');
+          return true;
+        }());
+      },
+    );
     _player = ResumablePlayer(
       configuration: PlayerConfiguration(
         // StreamPlaybackPolicy refines these limits for forward and backward
@@ -299,12 +311,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       if (mediaUri == null) {
         final resolve = widget.resolver ?? _streamResolver.resolveVideo;
         final stream = await resolve(widget.video.id);
-        mediaUri = stream.url;
+        mediaUri = await _playbackUri(stream);
         quality = stream.kind == 'audio'
             ? l10n.audioOnlyQuality
             : stream.quality;
         kind = stream.kind;
-        _externalAudioUri = stream.audioUrl;
+        _externalAudioUri = await _proxiedAudioUri(stream);
         _externalAudioLanguage = stream.audioLanguage;
       }
 
@@ -385,22 +397,77 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       );
     }
     if (!mounted) throw StateError('Player closed');
+    final mediaUri = await _playbackUri(stream);
+    final audioUri = await _proxiedAudioUri(stream);
+    if (!mounted) throw StateError('Player closed');
     setState(() {
-      _mediaUri = stream.url;
+      _mediaUri = mediaUri;
       _streamKind = stream.kind;
       _quality = stream.kind == 'audio'
           ? context.l10n.audioOnlyQuality
           : stream.quality;
-      _externalAudioUri = stream.audioUrl;
+      _externalAudioUri = audioUri;
       _externalAudioLanguage = stream.audioLanguage;
       _error = null;
       _errorDetails = null;
     });
     return Media(
-      stream.url.toString(),
+      mediaUri.toString(),
       start: position,
       extras: _mediaExtras(),
     );
+  }
+
+  /// Opens progressive streams through the loopback proxy.
+  ///
+  /// For some videos googlevideo rejects the request shapes a player uses
+  /// (`HEAD`, no `Range`, open-ended `Range`) with 403, while it serves a
+  /// bounded range. The proxy rewrites every request accordingly and refreshes
+  /// the signed URL when its window is exhausted, so long playback and seeks
+  /// continue without reopening the media. HLS keeps its own playlist handling
+  /// and is opened directly.
+  Future<Uri> _playbackUri(ResolvedStream stream) {
+    if (stream.kind == 'hls' || stream.kind == 'file') {
+      return Future.value(stream.url);
+    }
+    return _streamProxy.publish(
+      stream.url,
+      contentType: mimeTypeForStreamKind(stream.kind),
+      refresh: _freshVideoUrl,
+    );
+  }
+
+  Future<Uri?> _proxiedAudioUri(ResolvedStream stream) async {
+    final audio = stream.audioUrl;
+    if (audio == null) return null;
+    return _streamProxy.publish(
+      audio,
+      contentType: mimeTypeForStreamKind('audio'),
+      refresh: _freshAudioUrl,
+    );
+  }
+
+  Future<ResolvedStream> _resolveStream() {
+    final resolve = widget.resolver ?? _streamResolver.resolveVideo;
+    return resolve(widget.video.id);
+  }
+
+  Future<Uri?> _freshVideoUrl() async {
+    if (!mounted) return null;
+    try {
+      return (await _resolveStream()).url;
+    } on Object {
+      return null;
+    }
+  }
+
+  Future<Uri?> _freshAudioUrl() async {
+    if (!mounted) return null;
+    try {
+      return (await _resolveStream()).audioUrl;
+    } on Object {
+      return null;
+    }
   }
 
   Map<String, dynamic>? _mediaExtras() {
@@ -981,6 +1048,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     unawaited(PlaybackKeepAlive.end(_playbackKeepAliveToken));
     unawaited(_loudnessAnalyzer.dispose());
     unawaited(_player.dispose());
+    unawaited(_streamProxy.close());
     super.dispose();
   }
 

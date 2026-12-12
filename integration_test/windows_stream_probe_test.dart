@@ -203,6 +203,13 @@ void main() {
       isEmpty,
       reason: 'healthy playback must not recover',
     );
+    expect(
+      errors.where(
+        (error) => error.startsWith('ad:') || error.contains('ffmpeg/audio'),
+      ),
+      isEmpty,
+      reason: 'the audio track must decode for the whole run',
+    );
     expect(stalls, 0, reason: 'position must keep advancing');
     expect(advanced.inSeconds, greaterThan(probeSeconds - 15));
   }, timeout: const Timeout(Duration(minutes: 5)));

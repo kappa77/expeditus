@@ -4,6 +4,8 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
+import 'youtube_http_client.dart';
+
 abstract class VideoDownloader {
   Future<String> download(
     String videoId, {
@@ -24,7 +26,7 @@ class VideoDownloadService implements VideoDownloader {
   VideoDownloadService({
     YoutubeExplode? youtube,
     this.directoryProvider,
-  }) : _youtube = youtube ?? YoutubeExplode();
+  }) : _youtube = youtube ?? YoutubeExplode(httpClient: RangedHeadHttpClient());
 
   final YoutubeExplode _youtube;
   final Future<Directory> Function()? directoryProvider;

@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
+import 'youtube_http_client.dart';
+
 /// Extras keys used by the player to attach a separate audio stream to a
 /// video-only rendition.
 const externalAudioUrlExtra = 'expeditus.externalAudioUrl';
@@ -79,7 +81,10 @@ abstract class StreamManifestRequest {
 }
 
 class _YoutubeManifestRequest implements StreamManifestRequest {
-  final _youtube = YoutubeExplode();
+  // googlevideo rejects HEAD for some videos and the extractor treats that as a
+  // dead manifest, so stream probing must not send HEAD. See
+  // RangedHeadHttpClient.
+  final _youtube = YoutubeExplode(httpClient: RangedHeadHttpClient());
 
   @override
   Future<StreamManifest> load(
@@ -433,7 +438,7 @@ class StreamResolver {
   /// not support YouTube's HLS variant. HLS is kept as a fallback and is
   /// proxied through the app's local media server.
   static Future<ResolvedStream> resolveForCasting(String videoId) async {
-    final youtube = YoutubeExplode();
+    final youtube = YoutubeExplode(httpClient: RangedHeadHttpClient());
     try {
       final manifest = await youtube.videos.streamsClient.getManifest(
         videoId,
