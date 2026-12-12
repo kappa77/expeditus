@@ -16,6 +16,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # The Windows runner image no longer ships unzip, and the action needs
+      # it to extract the SDK on a cache miss (it failed with exit code 127).
+      - name: Install unzip
+        shell: pwsh
+        run: |
+          choco install unzip -y --no-progress
+          unzip -v | Select-Object -First 1
+
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
