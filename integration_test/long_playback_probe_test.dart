@@ -150,7 +150,7 @@ void main() {
         }
       }
       previous = position;
-      if (second % 5 == 0 || pictureFrozen) {
+      if (second <= 30 || second % 10 == 0 || pictureFrozen) {
         final recovery = player.recovery.value;
         debugPrint('LPROBE t=${second}s pos=${position.inSeconds} '
             'frame=$frame frozen=${pictureFrozen ? 'YES' : 'no'} '

@@ -486,7 +486,14 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   Future<Uri> _playbackUri(ResolvedStream stream) async {
     if (stream.kind == 'hls') {
       final server = _hlsServer ??= MediaServer(
-        onLog: (message) => debugPrintSynchronously('HLS: $message'),
+        onLog: (message) {
+          // Debug-only: field builds stay silent, and the HLS request log is
+          // what makes a player that restarts or stalls diagnosable.
+          assert(() {
+            debugPrintSynchronously('HLS: $message');
+            return true;
+          }());
+        },
         preferredAudioLanguage: _preferredAudioLanguage(),
       );
       return server.publishRemote(

@@ -358,7 +358,7 @@ class ResumablePlayer extends Player {
       }
       _decoderRecoveries++;
       _lastDecoderRecoveryAt = _clock();
-      unawaited(_recover());
+      unawaited(_recover(reason: 'decoder'));
     });
   }
 
@@ -418,7 +418,7 @@ class ResumablePlayer extends Player {
         ? const Duration(seconds: 10)
         : stallAfter!;
     if (gap >= limit) {
-      unawaited(_recover());
+      unawaited(_recover(reason: 'health'));
     }
   }
 
@@ -426,9 +426,9 @@ class ResumablePlayer extends Player {
   ///
   /// Used when the stream cannot continue as it is, for example when the
   /// signed URL stopped serving and a lower rendition is needed.
-  Future<void> recoverNow() => _recover(force: true);
+  Future<void> recoverNow() => _recover(force: true, reason: 'owner');
 
-  Future<void> _recover({Duration? at, bool force = false}) async {
+  Future<void> _recover({Duration? at, bool force = false, String reason = '?'}) async {
     if (force && _opening && !_recovering) return;
     // A forced recovery is the owner's answer to "this rendition cannot play
     // here", which often arrives after playback already paused on completion.
@@ -804,22 +804,26 @@ class ResumablePlayer extends Player {
       // part is unreachable, libmpv falls back to the end of the video instead
       // of the requested position; recover at the requested point rather than
       // leaving the user at the end.
-      final duration = state.duration;
-      final jumpedPast =
-          position > target + const Duration(seconds: 10) &&
-          target < duration - const Duration(seconds: 10);
-      if (jumpedPast) {
-        unawaited(_recover(at: target));
+      // Normal playback moves past the target within a second; only a jump to
+      // the end of the media means the demuxer could not read the position.
+      if (position > target + const Duration(milliseconds: 750)) {
+        final duration = state.duration;
+        final nearEnd =
+            duration > Duration.zero &&
+            position >= duration - const Duration(seconds: 10) &&
+            target < duration - const Duration(seconds: 10);
+        if (nearEnd) {
+          unawaited(_recover(at: target, reason: 'seek-jump'));
+        }
         return;
       }
-      if (position > target + const Duration(milliseconds: 750)) return;
       // Buffering means bytes are still arriving, but the seek may simply be
       // out of reach: allow a couple of extra windows, then reopen.
       if (state.buffering && attempt < 2) {
         _verifySeek(target, attempt: attempt + 1);
         return;
       }
-      unawaited(_recover(at: target));
+      unawaited(_recover(at: target, reason: 'seek-verify'));
     });
   }
 

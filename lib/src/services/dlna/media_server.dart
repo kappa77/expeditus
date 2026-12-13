@@ -314,7 +314,16 @@ class MediaServer implements CastMediaServer {
     // googlevideo refuses open-ended ranges (`bytes=N-`) and a request with no
     // range at all, which is exactly what a media player sends. Ask for one
     // bounded window instead; the player simply makes the next request.
-    if (!entry.playlist) {
+    if (entry.segment) {
+      // A segment is read whole and cut here afterwards: the origin answers a
+      // ranged segment request inconsistently (sometimes the whole segment,
+      // sometimes the range), which would shift the offsets the player asked
+      // for and truncate the stream.
+      upstreamRequest.headers.set(
+        HttpHeaders.rangeHeader,
+        'bytes=0-${_maxSegmentBytes - 1}',
+      );
+    } else if (!entry.playlist) {
       final bounded = _boundedUpstreamRange(
         request.headers.value(HttpHeaders.rangeHeader),
       );
@@ -487,38 +496,21 @@ class MediaServer implements CastMediaServer {
     _MediaEntry entry,
   ) async {
     final bytes = await _readLimited(upstream, _maxSegmentBytes);
-    final length = bytes.length;
-    final range = _parseRange(
-      request.headers.value(HttpHeaders.rangeHeader) ?? '',
-      length,
+    _log(
+      'segment ${entry.contentType} ${bytes.length}B '
+      'range=${request.headers.value(HttpHeaders.rangeHeader) ?? '-'}',
     );
     final response = request.response;
     response.headers.set(HttpHeaders.contentTypeHeader, entry.contentType);
-    response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
-    if (request.method == 'HEAD') {
-      response.contentLength = length;
-      return;
-    }
-    final start = range?.start ?? 0;
-    final end = range?.end ?? length - 1;
-    if (start >= length) {
-      response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
-      response.headers.set(
-        HttpHeaders.contentRangeHeader,
-        'bytes */$length',
-      );
-      return;
-    }
-    final slice = bytes.sublist(start, end + 1);
-    if (range != null) {
-      response.statusCode = HttpStatus.partialContent;
-      response.headers.set(
-        HttpHeaders.contentRangeHeader,
-        'bytes $start-$end/$length',
-      );
-    }
-    response.contentLength = slice.length;
-    response.add(slice);
+    // Segments are served whole, without range support: the origin answers a
+    // ranged segment request inconsistently, and a partial reply makes the
+    // player misread the init and media offsets (a fragmented-MP4 init was
+    // reported as "partial file"). Players fetch the whole segment instead.
+    response.headers.set(HttpHeaders.acceptRangesHeader, 'none');
+    response.statusCode = HttpStatus.ok;
+    response.contentLength = bytes.length;
+    if (request.method == 'HEAD') return;
+    response.add(bytes);
   }
 
   /// A single HLS segment is small; the cap keeps a hostile playlist from

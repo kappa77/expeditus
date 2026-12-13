@@ -263,6 +263,43 @@ void main() {
       expect(errors, isEmpty);
     });
 
+    test('la riproduzione normale dopo un seek a zero non riapre il media',
+        () async {
+      final seeker = build();
+      addTearDown(seeker.dispose);
+      await seeker.open(Media('https://example.com/video.m3u8'));
+      await seeker.play();
+      decoder.reportDuration(const Duration(minutes: 15));
+
+      unawaited(seeker.seek(Duration.zero));
+      // Playback moves on as it always does; this must not look like a jump to
+      // the end of the media.
+      decoder.report(const Duration(seconds: 13));
+      await _flush();
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      await _settle();
+
+      expect(seeker.recovery.value.phase, StreamRecoveryPhase.idle);
+      expect(refreshed, isEmpty);
+      expect(errors, isEmpty);
+    });
+
+    test('un salto a fine video dopo un seek viene recuperato', () async {
+      final seeker = build();
+      addTearDown(seeker.dispose);
+      await seeker.open(Media('https://example.com/video.m3u8'));
+      await seeker.play();
+      decoder.reportDuration(const Duration(minutes: 15));
+
+      unawaited(seeker.seek(const Duration(minutes: 2)));
+      decoder.report(const Duration(minutes: 14, seconds: 59));
+      await _flush();
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      await _settle();
+
+      expect(refreshed, contains(const Duration(minutes: 2)));
+    });
+
     test('un seek a player in pausa non riapre il media', () async {
       final seeker = build();
       addTearDown(seeker.dispose);
