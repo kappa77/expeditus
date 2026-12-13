@@ -1,5 +1,19 @@
 # Changelog
 
+## 2.7.5
+
+### Fixed
+
+- Playback: a video no longer restarts from the beginning about ten seconds
+  after opening. The check that catches a player jumping to the end of a file
+  treated ordinary playback past a seek target as such a jump and reopened the
+  media at zero. It now only reacts when the position really lands at the end.
+- HLS: segments are served whole with range support disabled. The origin
+  answers a ranged segment request inconsistently, and a partial reply made the
+  player misread init offsets (reported as a partial file).
+- HLS: segments are always fetched from the start upstream and cut locally,
+  so the bytes handed to the player keep the offsets it asked for.
+
 ## 2.7.4
 
 ### Changed
