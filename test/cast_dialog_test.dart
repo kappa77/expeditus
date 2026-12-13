@@ -96,6 +96,7 @@ class _Server implements CastMediaServer {
     Uri source, {
     required String contentType,
     bool playlist = false,
+    bool loopback = false,
   }) async => baseUri;
 
   @override

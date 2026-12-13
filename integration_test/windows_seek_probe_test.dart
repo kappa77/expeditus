@@ -6,6 +6,7 @@ import 'package:expeditus/src/data/database.dart';
 import 'package:expeditus/src/models.dart';
 import 'package:expeditus/src/services/resumable_player.dart';
 import 'package:expeditus/src/services/stream_resolver.dart';
+import 'package:expeditus/src/services/visionos_hls.dart';
 import 'package:expeditus/src/services/video_chapters_service.dart';
 import 'package:expeditus/src/state/app_state.dart';
 import 'package:expeditus/src/theme.dart';
@@ -62,7 +63,7 @@ void main() {
     await db.upsertVideo(video);
     final state = AppState(db, chapterService: _NoChapters());
     state.sponsorBlockEnabled = false;
-    final resolver = StreamResolver(languageCode: 'it');
+    final resolver = StreamResolver(languageCode: 'it', visionOs: VisionOsHls());
     addTearDown(() async {
       await tester.pumpWidget(const SizedBox.shrink());
       await Future<void>.delayed(const Duration(seconds: 2));

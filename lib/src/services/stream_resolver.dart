@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 
+import 'visionos_hls.dart';
 import 'youtube_http_client.dart';
 
 /// Extras keys used by the player to attach a separate audio stream to a
@@ -108,8 +109,10 @@ class StreamResolver {
     this.languageCode,
     this.requestTimeout = const Duration(seconds: 12),
     this.hlsPreferenceWindow = const Duration(milliseconds: 750),
+    this.visionOs,
   }) : _requestFactory = requestFactory ?? _YoutubeManifestRequest.new,
        _android = android ?? Platform.isAndroid;
+
 
   final StreamManifestRequest Function() _requestFactory;
   final bool _android;
@@ -117,6 +120,11 @@ class StreamResolver {
   /// Preferred YouTube language/region. It makes YouTube mark the original
   /// audio track as default instead of the English auto-dub.
   final String? languageCode;
+
+  /// Resolves the video through the visionOS client, which offers an HLS
+  /// manifest that is not throttled. See [VisionOsHls]. Null disables the
+  /// route, which keeps tests off the network.
+  final VisionOsHls? visionOs;
 
   final Duration requestTimeout;
   final Duration hlsPreferenceWindow;
@@ -140,6 +148,15 @@ class StreamResolver {
   }) async {
     maxHeight ??= _android ? 720 : null;
     if (_closed) throw StateError('Stream resolver closed');
+    // HLS first: its segments are small separate requests, so the origin keeps
+    // serving them while a progressive signed URL is refused after a few MiB.
+    // The attempt is skipped entirely, without yielding, when this resolver has
+    // no visionOS client, so the synchronous start of the other paths (and the
+    // cancel-on-close behaviour) is unchanged.
+    if (visionOs != null) {
+      final hls = await _tryHls(videoId);
+      if (hls != null) return hls;
+    }
     if (_android && !preferMuxed) {
       final fast = await _resolveAndroidFast(
         videoId,
@@ -173,6 +190,18 @@ class StreamResolver {
       }
     }
     throw lastError ?? Exception('No playable stream for this video.');
+  }
+
+  Future<ResolvedStream?> _tryHls(String videoId) async {
+    final visionOs = this.visionOs!;
+    try {
+      final stream = await visionOs.resolve(videoId, languageCode: languageCode);
+      if (stream == null) return null;
+      return stream;
+    } on Object {
+      // Any failure here is a reason to fall back to the progressive path.
+      return null;
+    }
   }
 
   Future<ResolvedStream?> _resolveAndroidFast(
@@ -277,6 +306,7 @@ class StreamResolver {
   void close() {
     if (_closed) return;
     _closed = true;
+    visionOs?.close();
     for (final entry in _active.entries) {
       if (!entry.value.isCompleted) {
         entry.value.completeError(StateError('Stream resolver closed'));

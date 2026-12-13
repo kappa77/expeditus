@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:expeditus/src/services/dlna/media_server.dart';
@@ -207,5 +208,53 @@ void main() {
     final segmentReply = await _get(segmentUrl);
     expect(segmentReply.status, 200);
     expect(segmentReply.body, [9, 8, 7]);
+  });
+
+  test('la traccia audio originale diventa quella predefinita', () async {
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+    // The tags are base64 of the YouTube metadata; the dubbed one has
+    // `dubbed-auto`, the original one `original`.
+    final dubbed = base64.encode(utf8.encode('acont=dubbed-auto'));
+    final original = base64.encode(utf8.encode('acont=original'));
+    upstream.listen((request) async {
+      final response = request.response;
+      response.headers.set(
+        HttpHeaders.contentTypeHeader,
+        'application/vnd.apple.mpegurl',
+      );
+      response.write(
+        '#EXTM3U\n'
+        '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="233",LANGUAGE="en-US",'
+        'NAME="American English - dubbed-auto",DEFAULT=NO,AUTOSELECT=YES,'
+        'YT-EXT-XTAGS="$dubbed"\n'
+        '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="234",LANGUAGE="it",'
+        'NAME="Italiano - original",DEFAULT=NO,AUTOSELECT=YES,'
+        'YT-EXT-XTAGS="$original"\n'
+        '#EXT-X-STREAM-INF:BANDWIDTH=800000,AUDIO="234"\n'
+        'child.m3u8\n',
+      );
+      await response.close();
+    });
+
+    final server = MediaServer(preferredAudioLanguage: 'it');
+    addTearDown(server.close);
+    final local = await server.publishRemote(
+      Uri.parse('http://127.0.0.1:${upstream.port}/master.m3u8'),
+      contentType: 'application/vnd.apple.mpegurl',
+      playlist: true,
+      loopback: true,
+    );
+
+    final text = String.fromCharCodes((await _get(local)).body);
+    final audioLines = text
+        .split('\n')
+        .where((line) => line.startsWith('#EXT-X-MEDIA'))
+        .toList();
+    expect(audioLines, hasLength(2));
+    expect(audioLines[0], contains('DEFAULT=NO'));
+    expect(audioLines[0], contains('dubbed-auto'));
+    expect(audioLines[1], contains('DEFAULT=YES'));
+    expect(audioLines[1], contains('Italiano - original'));
   });
 }

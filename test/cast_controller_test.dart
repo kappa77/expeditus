@@ -196,6 +196,7 @@ class _FakeServer implements CastMediaServer {
     Uri source, {
     required String contentType,
     bool playlist = false,
+    bool loopback = false,
   }) async {
     publishedRemote.add(source);
     return address.resolve('/media/remote.mp4');

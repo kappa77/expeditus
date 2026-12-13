@@ -9,11 +9,13 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../models.dart';
+import '../services/dlna/media_server.dart';
 import '../services/loudness_analyzer.dart';
 import '../services/playback_keep_alive.dart';
 import '../services/resumable_player.dart';
 import '../services/stream_playback_policy.dart';
 import '../services/stream_proxy.dart';
+import '../services/visionos_hls.dart';
 import '../services/stream_resolver.dart';
 import '../state/app_state.dart';
 import '../state/cast_controller.dart';
@@ -65,6 +67,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   /// Highest rendition allowed for this playback. It only ever decreases, so a
   /// stream that fits replaces one that cannot be served to the end.
   int? _qualityCeiling;
+
+  /// Headers for the media currently open, needed by HLS segments.
+  Map<String, String>? _hlsHeaders;
+
+  /// Serves HLS through loopback so the player never talks to googlevideo:
+  /// the local server fetches the playlists and the segments itself.
+  MediaServer? _hlsServer;
 
   /// Bytes the origin served before refusing. The best rendition this session
   /// can finish is the largest one that fits in it.
@@ -130,7 +139,11 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     MediaKit.ensureInitialized();
     WidgetsBinding.instance.addObserver(this);
     HardwareKeyboard.instance.addHandler(_handleGlobalKey);
-    _streamResolver = StreamResolver(languageCode: _preferredAudioLanguage());
+    _streamResolver = StreamResolver(
+      languageCode: _preferredAudioLanguage(),
+      // HLS from the visionOS client is not throttled like progressive URLs.
+      visionOs: VisionOsHls(),
+    );
     // A rendition whose signed URL cannot serve the whole video makes the
     // stream stop part way; each exhaustion steps down to a smaller one.
     _qualityCeiling = widget.initialMaxHeight ?? (isAndroid ? 720 : null);
@@ -359,6 +372,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
       if (!mounted) return;
       _quality = quality;
+      _hlsHeaders = kind == 'hls'
+          ? {'User-Agent': VisionOsHls.userAgent}
+          : null;
       _mediaUri = mediaUri;
       _streamKind = kind;
       _localPath = localPathUsed;
@@ -372,7 +388,12 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
           : -1;
       _uiPosition.value = startAt ?? Duration.zero;
       await _player.open(
-        Media(mediaUri.toString(), start: startAt, extras: _mediaExtras()),
+        Media(
+          mediaUri.toString(),
+          start: startAt,
+          extras: _mediaExtras(),
+          httpHeaders: _hlsHeaders,
+        ),
         play: true,
       );
       if (!mounted) return;
@@ -434,6 +455,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       _quality = stream.kind == 'audio'
           ? context.l10n.audioOnlyQuality
           : stream.quality;
+      _hlsHeaders = stream.kind == 'hls'
+          ? {'User-Agent': VisionOsHls.userAgent}
+          : null;
       _externalAudioUri = audioUri;
       _externalAudioLanguage = stream.audioLanguage;
       _error = null;
@@ -443,8 +467,13 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       mediaUri.toString(),
       start: position,
       extras: _mediaExtras(),
+      httpHeaders: _httpHeadersFor(stream),
     );
   }
+
+  /// googlevideo refuses ffmpeg's default agent, so HLS media is proxied and
+  /// needs no header of its own.
+  Map<String, String>? _httpHeadersFor(ResolvedStream stream) => null;
 
   /// Opens progressive streams through the loopback proxy.
   ///
@@ -454,9 +483,21 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   /// the signed URL when its window is exhausted, so long playback and seeks
   /// continue without reopening the media. HLS keeps its own playlist handling
   /// and is opened directly.
-  Future<Uri> _playbackUri(ResolvedStream stream) {
-    if (stream.kind == 'hls' || stream.kind == 'file') {
-      return Future.value(stream.url);
+  Future<Uri> _playbackUri(ResolvedStream stream) async {
+    if (stream.kind == 'hls') {
+      final server = _hlsServer ??= MediaServer(
+        onLog: (message) => debugPrintSynchronously('HLS: $message'),
+        preferredAudioLanguage: _preferredAudioLanguage(),
+      );
+      return server.publishRemote(
+        stream.url,
+        contentType: 'application/vnd.apple.mpegurl',
+        playlist: true,
+        loopback: true,
+      );
+    }
+    if (stream.kind == 'file') {
+      return stream.url;
     }
     return _streamProxy.publish(
       stream.url,
@@ -1156,6 +1197,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     unawaited(_loudnessAnalyzer.dispose());
     unawaited(_player.dispose());
     unawaited(_streamProxy.close());
+    unawaited(_hlsServer?.close() ?? Future<void>.value());
     super.dispose();
   }
 
