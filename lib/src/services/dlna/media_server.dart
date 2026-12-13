@@ -23,6 +23,7 @@ abstract class CastMediaServer {
     required String contentType,
     bool playlist = false,
     bool loopback = false,
+    int? maxVariantBitrate,
   });
 
   void clearMedia();
@@ -149,6 +150,7 @@ class MediaServer implements CastMediaServer {
     required String contentType,
     bool playlist = false,
     bool loopback = false,
+    int? maxVariantBitrate,
   }) async {
     await start();
     // Local playback goes through 127.0.0.1: an inbound rule on the LAN
@@ -158,6 +160,7 @@ class MediaServer implements CastMediaServer {
       source,
       contentType: contentType,
       playlist: playlist,
+      maxVariantBitrate: maxVariantBitrate,
     );
   }
 
@@ -179,6 +182,7 @@ class MediaServer implements CastMediaServer {
     required String contentType,
     required bool playlist,
     bool segment = false,
+    int? maxVariantBitrate,
   }) {
     final token = _newToken();
     _entries[token] = _MediaEntry(
@@ -186,6 +190,7 @@ class MediaServer implements CastMediaServer {
       contentType: contentType,
       playlist: playlist,
       segment: segment,
+      maxVariantBitrate: maxVariantBitrate,
     );
     return _mediaUri(token, _extensionFor(contentType, playlist: playlist));
   }
@@ -305,6 +310,17 @@ class MediaServer implements CastMediaServer {
       return;
     }
 
+    // FFmpeg opens a master's variants one by one and, when they share a URL,
+    // opens that URL once per variant: without a cache the same playlist is
+    // downloaded again and again before a single segment is read.
+    if (entry.playlist && request.method == 'GET') {
+      final cached = entry.cachedPlaylist(DateTime.now());
+      if (cached != null) {
+        _servePlaylist(request.response, cached);
+        return;
+      }
+    }
+
     // A HEAD on googlevideo can be rejected; a GET that we cancel right after
     // the headers is more reliable. The whole body is served only for GET.
     final upstreamMethod = request.method == 'HEAD' ? 'GET' : request.method;
@@ -356,16 +372,15 @@ class MediaServer implements CastMediaServer {
       final bytes = await _readLimited(upstream, _maxPlaylistBytes);
       var text = utf8.decode(bytes, allowMalformed: true);
       text = _preferOriginalAudio(text, source);
-      final rewritten = utf8.encode(_rewritePlaylist(source, text));
-      request.response.headers.set(
-        HttpHeaders.contentTypeHeader,
-        'application/vnd.apple.mpegurl',
+      final rewritten = utf8.encode(
+        _rewritePlaylist(
+          source,
+          text,
+          maxVariantBitrate: entry.maxVariantBitrate,
+        ),
       );
-      request.response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
-      request.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
-      _addDlnaHeaders(request.response);
-      request.response.contentLength = rewritten.length;
-      request.response.add(rewritten);
+      entry.storePlaylist(rewritten, DateTime.now());
+      _servePlaylist(request.response, rewritten);
       return;
     }
 
@@ -428,53 +443,111 @@ class MediaServer implements CastMediaServer {
     return 'bytes=$start-$end';
   }
 
-  /// Marks the original audio track as the default one in a master playlist.
+  /// Marks the audio track to play as the default one in a master playlist.
   ///
-  /// YouTube publishes every audio rendition with `DEFAULT=NO,AUTOSELECT=YES`,
-  /// so a player is free to pick the auto-dub. The original track is the one
-  /// whose `YT-EXT-XTAGS` mention `original`; promoting it keeps the language
-  /// of the video, which is what the rest of the app does with the progressive
-  /// streams.
+  /// YouTube publishes every rendition with `DEFAULT=NO,AUTOSELECT=YES`, so a
+  /// player is free to pick the English auto-dub. The track to keep is, in
+  /// order: the application language, the original track, the first rendition
+  /// of the variant's group. A group can hold several languages, so choosing
+  /// the group is not enough: both renditions must not stay selected.
   String _preferOriginalAudio(String text, Uri base) {
     if (!text.contains('#EXT-X-MEDIA') || !text.contains('TYPE=AUDIO')) {
       return text;
     }
     final lines = const LineSplitter().convert(text);
-    final audio = <int>[];
-    for (var i = 0; i < lines.length; i++) {
-      final line = lines[i];
-      if (line.startsWith('#EXT-X-MEDIA') && line.contains('TYPE=AUDIO')) {
-        audio.add(i);
-      }
-    }
-    if (audio.isEmpty) return text;
-    final original = audio.where((i) => _isOriginalAudio(lines[i])).toList();
-    final preferred = original.isNotEmpty
-        ? original.first
-        : audio.firstWhere(
-            (i) => _languageOf(lines[i]) == preferredAudioLanguage,
-            orElse: () => -1,
-          );
-    if (preferred < 0) return text;
-    for (final index in audio) {
+    final preferred = _preferredAudioLine(
+      lines,
+      variantGroup: null,
+      language: preferredAudioLanguage,
+    );
+    if (preferred == null) return text;
+    for (final index in _audioLines(lines)) {
       lines[index] = _withDefault(lines[index], index == preferred);
     }
     return lines.join('\n');
   }
 
-  static bool _isOriginalAudio(String line) {
-    final tags = RegExp(r'YT-EXT-XTAGS="([^"]*)"').firstMatch(line)?.group(1);
-    if (tags == null) return false;
-    try {
-      final decoded = utf8.decode(base64.decode(tags));
-      return decoded.contains('original');
-    } on Object {
-      return false;
+  /// Indexes of the `#EXT-X-MEDIA` audio renditions.
+  static List<int> _audioLines(List<String> lines) {
+    final audio = <int>[];
+    for (var index = 0; index < lines.length; index++) {
+      final line = lines[index];
+      if (line.startsWith('#EXT-X-MEDIA') && line.contains('TYPE=AUDIO')) {
+        audio.add(index);
+      }
     }
+    return audio;
   }
 
-  static String? _languageOf(String line) =>
-      RegExp(r'LANGUAGE="([^"]*)"').firstMatch(line)?.group(1);
+  /// The audio rendition to play.
+  ///
+  /// [language] wins, then the original track (`acont=original` in the
+  /// rendition URI or `YT-EXT-XTAGS`), then the first rendition of
+  /// [variantGroup]. Within the same group YouTube can list one rendition per
+  /// language, so the choice is a line, not only a group id.
+  int? _preferredAudioLine(
+    List<String> lines, {
+    required String? variantGroup,
+    required String? language,
+  }) {
+    final audio = _audioLines(lines)
+        .map((index) => (index: index, info: _audioInfo(lines[index])))
+        .toList();
+    if (audio.isEmpty) return null;
+    final inGroup = variantGroup == null
+        ? audio
+        : audio.where((entry) => entry.info.group == variantGroup).toList();
+    final preferred = language?.split('-').first.toLowerCase();
+    bool matchesLanguage(({int index, _AudioInfo info}) entry) {
+      final code = entry.info.language;
+      if (preferred == null || code == null) return false;
+      return code.split('-').first.toLowerCase() == preferred;
+    }
+
+    for (final entry in inGroup) {
+      if (matchesLanguage(entry)) return entry.index;
+    }
+    for (final entry in audio) {
+      if (matchesLanguage(entry)) return entry.index;
+    }
+    for (final entry in inGroup) {
+      if (entry.info.original) return entry.index;
+    }
+    for (final entry in audio) {
+      if (entry.info.original) return entry.index;
+    }
+    if (inGroup.isNotEmpty) return inGroup.first.index;
+    return audio.first.index;
+  }
+
+  /// Group, language and whether a rendition is the original track.
+  ///
+  /// The URI itself carries `xtags=acont=original:lang=it` (URL-encoded) in
+  /// the `sgoap` path segment, which is the only language marker YouTube puts
+  /// in some manifests.
+  static _AudioInfo _audioInfo(String line) {
+    final group = RegExp(r'GROUP-ID="([^"]*)"').firstMatch(line)?.group(1);
+    final language = RegExp(r'LANGUAGE="([^"]*)"').firstMatch(line)?.group(1);
+    var original = false;
+    final tags = RegExp(r'YT-EXT-XTAGS="([^"]*)"').firstMatch(line)?.group(1);
+    if (tags != null) {
+      try {
+        original = utf8.decode(base64.decode(tags)).contains('original');
+      } on Object {
+        // A malformed tag is not a reason to stop.
+      }
+    }
+    final uri = RegExp(r'URI="([^"]*)"').firstMatch(line)?.group(1);
+    if (!original && uri != null) {
+      try {
+        final decoded = Uri.decodeComponent(uri);
+        original = RegExp(r'xtags=acont=original').hasMatch(decoded);
+      } on Object {
+        // Fall through: no marker, no claim.
+      }
+    }
+    return _AudioInfo(group: group, language: language, original: original);
+  }
 
   /// Sets `DEFAULT=YES` on the preferred track and `DEFAULT=NO` on the rest.
   static String _withDefault(String line, bool isDefault) {
@@ -485,21 +558,26 @@ class MediaServer implements CastMediaServer {
     return '$line,DEFAULT=$value';
   }
 
-  /// Serves one HLS segment, cutting the slice the player asked for.
+  /// Serves one HLS segment.
   ///
   /// googlevideo answers a range request for a segment with the whole segment
   /// and status 200, so forwarding it would give the player bytes from the
-  /// beginning when it asked for an offset, corrupting the stream.
+  /// beginning when it asked for an offset, corrupting the stream. A client
+  /// asking for the whole segment therefore gets the origin body as it arrives
+  /// (chunked): holding a multi-megabyte segment until it is complete delays
+  /// both the first frame and every seek. A request that starts further in is
+  /// buffered and cut, because the player must see the offsets it asked for.
   Future<void> _serveSegment(
     HttpRequest request,
     HttpClientResponse upstream,
     _MediaEntry entry,
   ) async {
-    final bytes = await _readLimited(upstream, _maxSegmentBytes);
-    _log(
-      'segment ${entry.contentType} ${bytes.length}B '
-      'range=${request.headers.value(HttpHeaders.rangeHeader) ?? '-'}',
-    );
+    final header = request.headers.value(HttpHeaders.rangeHeader);
+    final wanted = header == null
+        ? null
+        : _parseRange(header, _maxSegmentBytes);
+    final whole = wanted == null || wanted.start == 0;
+    _log('segment ${entry.contentType} range=${header ?? '-'} whole=$whole');
     final response = request.response;
     response.headers.set(HttpHeaders.contentTypeHeader, entry.contentType);
     // Segments are served whole, without range support: the origin answers a
@@ -508,57 +586,269 @@ class MediaServer implements CastMediaServer {
     // reported as "partial file"). Players fetch the whole segment instead.
     response.headers.set(HttpHeaders.acceptRangesHeader, 'none');
     response.statusCode = HttpStatus.ok;
-    response.contentLength = bytes.length;
-    if (request.method == 'HEAD') return;
-    response.add(bytes);
+    if (!whole) {
+      // A slice is rare and needs the whole body to cut it consistently.
+      final bytes = await _readLimited(upstream, _maxSegmentBytes);
+      final range = header == null ? null : _parseRange(header, bytes.length);
+      if (range == null) {
+        response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+        return;
+      }
+      _log('segment ${entry.contentType} ${bytes.length}B (cut)');
+      response.statusCode = HttpStatus.partialContent;
+      response.headers.set(
+        HttpHeaders.contentRangeHeader,
+        'bytes ${range.start}-${range.end}/${bytes.length}',
+      );
+      response.contentLength = range.length;
+      if (request.method != 'HEAD') {
+        response.add(bytes.sublist(range.start, range.end + 1));
+      }
+      return;
+    }
+    if (request.method == 'HEAD') {
+      await upstream.listen(null).cancel();
+      return;
+    }
+    if (!_useLoopback) {
+      final bytes = await _readLimited(upstream, _maxSegmentBytes);
+      _log('segment ${entry.contentType} ${bytes.length}B');
+      response.contentLength = bytes.length;
+      response.add(bytes);
+      return;
+    }
+    // Local playback reads the body while it arrives. Waiting for a whole
+    // segment (a few MiB at 720p) delays the first frame and every seek.
+    var served = 0;
+    response.bufferOutput = false;
+    await for (final chunk in upstream) {
+      final allowed = min(chunk.length, _maxSegmentBytes - served);
+      if (allowed <= 0) break;
+      response.add(allowed == chunk.length ? chunk : chunk.sublist(0, allowed));
+      await response.flush();
+      served += allowed;
+      if (served >= _maxSegmentBytes) break;
+    }
+    _log('segment ${entry.contentType} ${served}B (streamed)');
   }
 
   /// A single HLS segment is small; the cap keeps a hostile playlist from
   /// making the app buffer a whole file.
   static const _maxSegmentBytes = 32 * 1024 * 1024;
 
-  String _rewritePlaylist(Uri base, String text) {
+  String _rewritePlaylist(Uri base, String text, {int? maxVariantBitrate}) {
     final lines = const LineSplitter().convert(text);
+    final plan = _masterPlan(lines, maxVariantBitrate);
+    final variantUris = _variantUriLines(lines);
+    final local = <String, Uri>{};
+    Uri localFor(String line) {
+      final resolved = base.resolve(line.trim());
+      return local.putIfAbsent(
+        resolved.toString(),
+        () => _registerUrl(resolved),
+      );
+    }
+
     final output = <String>[];
-    for (final rawLine in lines) {
+    var variantsWritten = false;
+    for (var index = 0; index < lines.length; index++) {
+      final rawLine = lines[index];
       final line = rawLine.trim();
       if (line.isEmpty) {
         output.add(rawLine);
         continue;
       }
+      if (_isVariantTag(line)) {
+        final uriIndex = _nextUriLine(lines, index);
+        if (uriIndex < 0) {
+          output.add(line);
+          continue;
+        }
+        if (plan == null) {
+          output.add(line);
+          output.add(localFor(lines[uriIndex]).toString());
+          index = uriIndex;
+          continue;
+        }
+        if (variantsWritten) {
+          // All the published versions are written at the first tag.
+          index = uriIndex;
+          continue;
+        }
+        variantsWritten = true;
+        // The chosen rendition first: mpv 0.36 (Windows) has no HLS variant
+        // selection, it plays the first video track of the master, while newer
+        // players pick the highest bandwidth, which is the chosen one too.
+        final audioGroup = plan.audioGroup;
+        for (final variant in plan.variants) {
+          final tag = lines[variant.tagIndex].trim();
+          output.add(
+            audioGroup == null ? tag : _withAudioGroup(tag, audioGroup),
+          );
+          output.add(localFor(lines[variant.uriIndex]).toString());
+        }
+        index = uriIndex;
+        continue;
+      }
+      if (variantUris.contains(index)) continue;
+      if (line.startsWith('#EXT-X-MEDIA') && plan?.audioLineIndex != null) {
+        // One rendition only. Every other language and every group no variant
+        // references is a playlist libmpv keeps but never selects, and its
+        // streams make the demuxer drop the whole stream once playback starts.
+        if (index != plan!.audioLineIndex) continue;
+        output.add(_rewriteTags(_withDefault(line, true), base));
+        continue;
+      }
       if (line.startsWith('#')) {
-        output.add(
-          line.replaceAllMapped(RegExp(r'URI="([^"]*)"'), (match) {
-            final raw = match.group(1) ?? '';
-            final resolved = base.resolve(raw);
-            if (!_isHttp(resolved)) return 'URI="$raw"';
-            final playlist = _looksLikePlaylist(resolved);
-            final local = _registerRemote(
-              resolved,
-              contentType: _contentTypeFor(resolved, playlist: playlist),
-              playlist: playlist,
-              segment: !playlist,
-            );
-            return 'URI="$local"';
-          }),
-        );
+        output.add(_rewriteTags(line, base));
         continue;
       }
-      final resolved = base.resolve(line);
-      if (!_isHttp(resolved)) {
-        output.add(line);
-        continue;
-      }
-      final playlist = _looksLikePlaylist(resolved);
-      final local = _registerRemote(
-        resolved,
-        contentType: _contentTypeFor(resolved, playlist: playlist),
-        playlist: playlist,
-        segment: !playlist,
-      );
-      output.add(local.toString());
+      output.add(_rewriteUrl(base, line));
     }
     return '${output.join('\n')}\n';
+  }
+
+  static Set<int> _variantUriLines(List<String> lines) {
+    final indexes = <int>{};
+    for (var index = 0; index < lines.length; index++) {
+      if (!_isVariantTag(lines[index])) continue;
+      final uriIndex = _nextUriLine(lines, index);
+      if (uriIndex >= 0) indexes.add(uriIndex);
+    }
+    return indexes;
+  }
+
+  String _rewriteUrl(Uri base, String line) {
+    final resolved = base.resolve(line.trim());
+    if (!_isHttp(resolved)) return line;
+    return _registerUrl(resolved).toString();
+  }
+
+  /// Rewrites every `URI="..."` attribute of a playlist tag.
+  String _rewriteTags(String line, Uri base) {
+    return line.replaceAllMapped(RegExp(r'URI="([^"]*)"'), (match) {
+      final raw = match.group(1) ?? '';
+      final resolved = base.resolve(raw);
+      if (!_isHttp(resolved)) return 'URI="$raw"';
+      return 'URI="${_registerUrl(resolved)}"';
+    });
+  }
+
+  Uri _registerUrl(Uri resolved) {
+    final playlist = _looksLikePlaylist(resolved);
+    return _registerRemote(
+      resolved,
+      contentType: _contentTypeFor(resolved, playlist: playlist),
+      playlist: playlist,
+      segment: !playlist,
+    );
+  }
+
+  static bool _isVariantTag(String line) =>
+      line.trimLeft().startsWith('#EXT-X-STREAM-INF');
+
+  /// The line after a variant tag holds its URI.
+  static int _nextUriLine(List<String> lines, int tagIndex) {
+    for (var index = tagIndex + 1; index < lines.length; index++) {
+      final candidate = lines[index].trim();
+      if (candidate.isEmpty || candidate.startsWith('#')) continue;
+      return index;
+    }
+    return -1;
+  }
+
+  /// The variants to publish and the audio group they use.
+  ///
+  /// A player left alone opens every variant of a master to build its track
+  /// list and starts with the highest bandwidth, fetching each variant's
+  /// playlist first: a measured 2.8 MiB of playlists before the first segment
+  /// on a ten minute video. Publishing only the rendition that fits the
+  /// measured bandwidth removes that cost and makes the choice explicit.
+  ///
+  /// The audio group must be a single one for the same reason: a rendition no
+  /// variant references ends up as a playlist whose streams libmpv discards.
+  ///
+  /// Null means "this is not a master playlist" or "no cap to apply".
+  ({
+    List<({int tagIndex, int uriIndex})> variants,
+    int? audioLineIndex,
+    String? audioGroup,
+  })?
+  _masterPlan(List<String> lines, int? maxVariantBitrate) {
+    final variants =
+        <({
+          int tagIndex,
+          int uriIndex,
+          int bandwidth,
+          int height,
+          String? audioGroup,
+        })>[];
+    for (var index = 0; index < lines.length; index++) {
+      final line = lines[index].trim();
+      if (!_isVariantTag(line)) continue;
+      final uriIndex = _nextUriLine(lines, index);
+      if (uriIndex < 0) continue;
+      final raw = RegExp(r'BANDWIDTH=(\d+)').firstMatch(line)?.group(1);
+      final size = RegExp(r'RESOLUTION=(\d+)x(\d+)').firstMatch(line);
+      variants.add((
+        tagIndex: index,
+        uriIndex: uriIndex,
+        bandwidth: int.tryParse(raw ?? '') ?? 0,
+        height: int.tryParse(size?.group(2) ?? '') ?? 0,
+        audioGroup: RegExp(r'AUDIO="([^"]*)"').firstMatch(line)?.group(1),
+      ));
+    }
+    if (variants.isEmpty || maxVariantBitrate == null) return null;
+    // Lightest to heaviest, so the neighbour of the chosen one is adjacent.
+    variants.sort((a, b) => a.bandwidth.compareTo(b.bandwidth));
+    var chosen = variants.indexWhere(
+      (variant) => variant.bandwidth > maxVariantBitrate,
+    );
+    if (chosen < 0) {
+      chosen = variants.length - 1;
+    } else if (chosen > 0) {
+      chosen -= 1;
+    }
+    final selected = variants[chosen];
+    // Exactly one rendition. An older libmpv (Windows ships 0.36) has no HLS
+    // variant selection and plays the largest picture it finds in the master,
+    // so any second rendition would decide the quality instead of the
+    // bandwidth measurement.
+    final keep = <({int tagIndex, int uriIndex})>[
+      (tagIndex: selected.tagIndex, uriIndex: selected.uriIndex),
+    ];
+    final audioLine = _preferredAudioLine(
+      lines,
+      variantGroup: variants[chosen].audioGroup,
+      language: preferredAudioLanguage,
+    );
+    return (
+      variants: keep,
+      audioLineIndex: audioLine,
+      audioGroup: audioLine == null
+          ? variants[chosen].audioGroup
+          : _audioInfo(lines[audioLine]).group,
+    );
+  }
+
+  /// Points a variant at [group], adding the attribute when it is missing.
+  static String _withAudioGroup(String line, String group) {
+    if (RegExp(r'AUDIO="[^"]*"').hasMatch(line)) {
+      return line.replaceFirst(RegExp(r'AUDIO="[^"]*"'), 'AUDIO="$group"');
+    }
+    return '$line,AUDIO="$group"';
+  }
+
+  void _servePlaylist(HttpResponse response, List<int> body) {
+    response.headers.set(
+      HttpHeaders.contentTypeHeader,
+      'application/vnd.apple.mpegurl',
+    );
+    response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
+    response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+    _addDlnaHeaders(response);
+    response.contentLength = body.length;
+    response.add(body);
   }
 
   void _log(String message) {
@@ -594,7 +884,9 @@ class MediaServer implements CastMediaServer {
     if (file.endsWith('.m4s')) return 'video/mp4';
     if (file.endsWith('.m4a')) return 'audio/mp4';
     if (file.endsWith('.mp4')) {
-      return file.contains('init') || file.contains('seg') ? 'video/mp4' : 'video/mp4';
+      return file.contains('init') || file.contains('seg')
+          ? 'video/mp4'
+          : 'video/mp4';
     }
     final path = uri.path.toLowerCase();
     if (path.endsWith('.mp4') ||
@@ -740,6 +1032,7 @@ class _MediaEntry {
     required this.contentType,
     this.playlist = false,
     this.segment = false,
+    this.maxVariantBitrate,
   });
 
   /// A child of an HLS playlist. googlevideo serves those whole, ignoring a
@@ -751,6 +1044,39 @@ class _MediaEntry {
   final String contentType;
   final bool playlist;
   final bool segment;
+
+  /// Highest HLS variant bandwidth this entry may publish. Every variant in
+  /// the master is pointed at the matching rendition, so the player neither
+  /// starts at the top quality nor downloads every rendition playlist.
+  final int? maxVariantBitrate;
+
+  /// Rewritten playlist body and when it was produced. A playlist that is
+  /// opened once per variant must not be downloaded once per variant.
+  List<int>? _playlistBody;
+  DateTime? _playlistAt;
+
+  static const playlistTtl = Duration(seconds: 60);
+
+  List<int>? cachedPlaylist(DateTime now) {
+    final body = _playlistBody;
+    final at = _playlistAt;
+    if (body == null || at == null) return null;
+    if (now.difference(at) >= playlistTtl) return null;
+    return body;
+  }
+
+  void storePlaylist(List<int> body, DateTime now) {
+    _playlistBody = body;
+    _playlistAt = now;
+  }
+}
+
+class _AudioInfo {
+  const _AudioInfo({this.group, this.language, this.original = false});
+
+  final String? group;
+  final String? language;
+  final bool original;
 }
 
 class _ByteRange {

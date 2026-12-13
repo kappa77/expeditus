@@ -1,5 +1,61 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Playback: the default quality cap is 360p on every platform, not only on
+  Android. The ceiling applies to every resolution path (HLS and progressive),
+  and the progressive fallback prefers a single muxed file at that size. A fast
+  LAN made the bandwidth pick land on a 4K VP9 rendition, whose decoder cannot
+  keep up: on Windows the audio played with no picture, and on a phone the
+  player reopened the media again and again.
+- Playback: the visionOS HLS requests use the application language in `hl`,
+  `gl` and `Accept-Language` (watch page, master and variant playlists), with
+  the application default (Italian) when none is configured. The client no
+  longer sends `en-US` headers or falls back to English.
+- Playback: the HLS rendition is now chosen from the bandwidth the device
+  actually gets instead of always starting at the highest one. The resolver
+  measures a real playlist download, keeps a 60% margin and picks the heaviest
+  rendition that fits, never above the platform cap (360p on Android). Leaving
+  libmpv to its default picked the 4K rendition: on a moto g(30) a ten minute
+  video downloaded 110 MiB of 12 MB segments in a minute without showing a
+  frame, and seeking could never land.
+- Playback: the master playlist is reduced to the chosen rendition, with a
+  single audio rendition. libmpv opened all sixteen variant playlists before
+  the first segment (2.8 MiB, one playlist download per variant) and started at
+  the top. Windows ships libmpv 0.36, which has no HLS variant selection and
+  plays the largest picture in the master, so a second rendition would decide
+  the quality. H.264 is preferred among renditions of the same size: YouTube
+  serves VP9/AV1 over HLS as fragmented MP4 with an `EXT-X-MAP` init segment,
+  which the local segment server did not serve reliably (the player reopened
+  the media every few seconds); H.264 is plain MPEG-TS.
+- Playback: HLS playlists are cached for a minute per entry, so the player
+  reopening the same master does not download it again, and a local player
+  reads segments while they arrive instead of waiting for the whole segment.
+  DLNA renderers keep the buffered body with its length.
+- Playback: the Android prebuffer waits for one second of media instead of four
+  and the forward cache is 16 MiB / 10 s instead of 24 MiB / 45 s.
+
+### Fixed
+
+- Audio: a `#EXT-X-MEDIA` group can hold one rendition per language, and the
+  master kept all of them with `DEFAULT=YES`. libmpv then opened the English
+  auto-dub instead of the original track (for example on `UNZBqLYoucY`, where
+  group 234 lists `en-US dubbed-auto` and `it original`). The master now keeps a
+  single rendition: the application language first, then the original
+  (`acont=original` in the rendition URI or `YT-EXT-XTAGS`), then the variant's
+  first one. The same marker is now read from the URI, which is where YouTube
+  puts it for manifests without `YT-EXT-XTAGS`.
+- Playback: the bandwidth measurement reads at most 128 KiB of the lightest
+  variant's playlist. A ninety minute video lists every segment and that
+  playlist is over a megabyte: timing it by downloading all of it delayed the
+  start it was meant to speed up.
+- Playback: HLS playback no longer stops at the first segment on Android.
+  `reconnect_streamed` makes FFmpeg treat the end of a segment without a length
+  as a broken stream and re-read it forever; HLS now uses reconnects for
+  network errors only.
+
 ## 2.7.5
 
 ### Fixed

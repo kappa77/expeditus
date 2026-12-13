@@ -146,7 +146,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     );
     // A rendition whose signed URL cannot serve the whole video makes the
     // stream stop part way; each exhaustion steps down to a smaller one.
-    _qualityCeiling = widget.initialMaxHeight ?? (isAndroid ? 720 : null);
+    _qualityCeiling = widget.initialMaxHeight ?? 360;
     _byteBudget = _learnedBudget;
     _streamProxy = StreamProxy(
       onLog: (message) {
@@ -501,6 +501,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         contentType: 'application/vnd.apple.mpegurl',
         playlist: true,
         loopback: true,
+        maxVariantBitrate: stream.hlsMaxBitrate,
       );
     }
     if (stream.kind == 'file') {

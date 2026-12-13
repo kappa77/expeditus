@@ -213,7 +213,7 @@ class ResumablePlayer extends Player {
     );
   }
 
-  Future<void> _ensurePolicy() async {
+  Future<void> _ensurePolicy({bool hls = false}) async {
     if (_policyApplied) return;
     _policyApplied = true;
     final platform = this.platform;
@@ -228,7 +228,10 @@ class ResumablePlayer extends Player {
     }
     final policy = playbackPolicy;
     if (policy == null) return;
-    await policy.apply((name, value) => platform.setProperty(name, value));
+    await policy.apply(
+      (name, value) => platform.setProperty(name, value),
+      hls: hls,
+    );
   }
 
   /// A stream that ends far before its duration could not be served any
@@ -619,7 +622,8 @@ class ResumablePlayer extends Player {
   @override
   Future<void> open(Playable playable, {bool play = true}) async {
     if (_disposed) return;
-    await _ensurePolicy();
+    final hls = playable is Media && playable.uri.contains('.m3u8');
+    await _ensurePolicy(hls: hls);
     if (_disposed) return;
     final generation = ++_generation;
     _opening = true;

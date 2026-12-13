@@ -126,15 +126,30 @@ first tries iOS without a watch-page request. The full iOS extraction and then
 Android SDK-less with a watch page are fallbacks. Each attempt has a
 12-second timeout and closes its extractor/HTTP client on success, failure or
 timeout. Closing `PlayerPage` cancels pending local stream resolution. HLS with
-audio and video is preferred; Android selects the highest available resolution
-up to 720p (or the smallest HLS rendition if all exceed that limit). Desktop has
-no resolution cap. A quality label comes from the selected stream's manifest;
-a 720p cap does not upscale a 360p fallback.
+audio and video is preferred; every rendition is capped at 360p by default on
+all platforms, and a caller can pass a different ceiling. The cap exists
+because a fast LAN otherwise selects a 4K VP9 rendition the decoder cannot
+sustain, leaving audio without picture. Inside that cap an HLS rendition is
+chosen from what the network actually delivers: `VisionOsHls` fetches the master playlist and the first
+128 KiB of the lightest variant's playlist with a stopwatch and turns the bytes
+into a bitrate, keeps 60% of it as a budget, and picks the heaviest variant
+that fits (the lightest when none does). The cap keeps a long video's
+multi-megabyte playlist from being downloaded just to time it. The measurement
+is remembered for ten minutes, so recovering or reopening a stream does not
+probe again. Progressive streams still use the
+resolution cap alone. A quality label comes from the selected rendition; a 360p
+cap does not upscale a 144p fallback.
 
 The `youtube_explode_dart` player requests are localized with the application
 language (`hl`/`gl`) instead of the library's hard-coded English context. This
 makes YouTube mark the original audio track as default rather than the English
-auto-dub. Muxed and HLS streams remain the first choice for compatibility.
+auto-dub. The HLS master can list several languages per audio group: the
+published master keeps a single rendition, chosen by application language,
+then by the original marker (`acont=original` in the rendition URI or
+`YT-EXT-XTAGS`), then the variant's first. Keeping the whole group left the
+English dub as default. The visionOS HLS client sends the same language in `hl`/`gl` and in
+`Accept-Language` for the watch page and the playlists; it falls back to the
+application default (`it`) when the caller names none, never to English. Muxed and HLS streams remain the first choice for compatibility.
 
 When YouTube offers no muxed or HLS stream at all, Expeditus combines a
 video-only rendition with the original audio track (selected by
@@ -162,8 +177,25 @@ called in a loop. The audio track is proxied the same way.
 A single signed URL does not necessarily cover the whole file: for some videos
 the origin serves only its first part (roughly the first minute) and a fresh URL
 starts over from the same part. Playback then stops at that limit after the
-buffered part; seeking inside the reachable part keeps working. HLS is opened
-directly because its playlists need their own rewriting.
+buffered part; seeking inside the reachable part keeps working.
+
+HLS is opened through the same local server, which rewrites its playlists.
+Left alone, libmpv starts with the master's highest bandwidth rendition and
+opens every variant's playlist first (a measured 2.8 MiB before the first
+segment on a ten minute video), so a phone spent its start on a 4K rendition it
+could not sustain. The master is now reduced before the player sees it: only
+the chosen rendition stays, and the audio group is reduced to the single
+rendition matching the application language (an orphaned group or a second
+language makes libmpv discard the whole stream). Windows ships libmpv 0.36,
+which has no HLS variant selection and plays the largest picture in the master,
+so a second rendition would override the bandwidth choice. H.264 is preferred
+among renditions of the same size: YouTube serves VP9/AV1 over HLS as
+fragmented MP4 with an `EXT-X-MAP` init segment, which the local segment server
+does not handle reliably, while H.264 is plain MPEG-TS. Playlist bodies are
+cached for a minute and segments are streamed to the local player as they
+arrive, so the first frame does not wait for a whole multi-megabyte segment.
+Renderers (DLNA) keep the buffered segment body, which some television firmware
+needs.
 
 `ResumablePlayer` keeps a stable position independently of native clock resets.
 The standard video controls and fullscreen controls use the same play/pause/seek
@@ -182,9 +214,9 @@ check detects a position that has not advanced for 20 seconds; the threshold
 drops to 10 seconds after a recent mpv network error. A long clock gap is
 treated as device suspension and only resets the watchdog. Recovery pauses the
 local player, resolves a fresh URL and reopens it at the current position, with
-up to three attempts and backoff. The second attempt lowers the Android quality
-cap to 480p (720p on desktop), and the third prefers a muxed MP4 and 360p
-(480p on desktop). Pause, seek, stop and disposal cancel a recovery;
+up to three attempts and backoff. An unusable rendition steps the quality
+ceiling down the resolution ladder and halves the byte budget before the
+reopen. Pause, seek, stop and disposal cancel a recovery;
 backgrounding does not, because playback is expected to continue. Three
 unsuccessful recovery cycles without playback progress show a recoverable error
 instead of retrying forever.
@@ -226,12 +258,14 @@ player; the normalization gain is restored after the cast ends instead of the
 pre-cast volume.
 
 `StreamPlaybackPolicy` tunes the native player before the first media opens:
-`cache-pause-initial=yes`, `cache-pause-wait=4`, `cache-secs=45` on Android and
-90 on desktop, a 24 MiB forward / 8 MiB backward cache on Android (64/16 MiB on
+`cache-pause-initial=yes`, `cache-pause-wait=1`, `cache-secs=10` on Android and
+90 on desktop, a 16 MiB forward / 8 MiB backward cache on Android (64/16 MiB on
 desktop), `network-timeout=10`, and best-effort FFmpeg reconnect options. mpv
-therefore waits for a few seconds of media before the first frame and keeps
-enough read-ahead to absorb short network interruptions. The trade-off is a
-slightly longer startup and more data prefetched in advance.
+therefore waits for about a second of media before the first frame and keeps
+enough read-ahead to absorb short network interruptions. The HLS variant leaves
+out `reconnect_streamed`: HLS segments are served without a length, and FFmpeg
+treats the end of such a body as a broken stream when that option is set,
+re-reading every segment from its start and never playing.
 
 `cache-on-disk` is explicitly disabled. The bundled libmpv can fail to create
 the temporary cache file and log `lavf: Failed to create file cache.` on every
@@ -522,7 +556,7 @@ video restarting.
 ## Limits and risks
 
 - RSS exposes at most 15 uploads per channel. Deeper history needs the YouTube Data API, yt-dlp, or another extractor.
-- The fallback muxed stream is usually 360p; HLS is preferred when available, up to 720p on Android. Available quality depends on the extracted manifest. When no muxed/HLS stream exists, a video-only rendition is combined with the preferred original audio track through mpv. Downloads still use muxed streams only.
+- The fallback muxed stream is usually 360p; HLS is preferred when available, up to 360p on Android. Available quality depends on the extracted manifest. When no muxed/HLS stream exists, a video-only rendition is combined with the preferred original audio track through mpv. Downloads still use muxed streams only.
 - Durations and tags are not available for every video and cost one watch-page request per uncached video.
 - Offline downloads use muxed streams, usually 360p, and do not support resume, cancellation, or a download queue.
 - Local MP4 files must remain at the path where they were added; the library stores the path, not a copy.

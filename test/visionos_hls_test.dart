@@ -1,0 +1,247 @@
+import 'dart:convert';
+
+import 'package:expeditus/src/services/visionos_hls.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+
+const _masterUrl = 'https://cdn.test/master.m3u8';
+
+const _master =
+    '#EXTM3U\n'
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="140",NAME="Italiano",'
+    'DEFAULT=YES,AUTOSELECT=YES\n'
+    '#EXT-X-STREAM-INF:BANDWIDTH=395075,RESOLUTION=426x240,AUDIO="140"\n'
+    'v240.m3u8\n'
+    '#EXT-X-STREAM-INF:BANDWIDTH=818057,RESOLUTION=640x360,AUDIO="140"\n'
+    'v360.m3u8\n'
+    '#EXT-X-STREAM-INF:BANDWIDTH=3801024,RESOLUTION=1280x720,AUDIO="140"\n'
+    'v720.m3u8\n'
+    '#EXT-X-STREAM-INF:BANDWIDTH=7206106,RESOLUTION=1920x1080,AUDIO="140"\n'
+    'v1080.m3u8\n';
+
+/// A variant playlist padded to roughly 100 KiB, the size of the real ones.
+final _playlist = StringBuffer('#EXTM3U\n#EXT-X-TARGETDURATION:5\n')
+  ..write('#EXTINF:5.0,\nseg.ts\n#EXT-X-ENDLIST\n')
+  ..write('${'#' * 80}\n' * 1300);
+
+const _watchPage =
+    '<html>"INNERTUBE_API_KEY":"test-key","VISITOR_DATA":"visitor"</html>';
+
+final _playerJson = jsonEncode({
+  'streamingData': {
+    'hlsManifestUrl': _masterUrl,
+    'adaptiveFormats': [
+      {'mimeType': 'video/mp4', 'height': 1080},
+    ],
+  },
+});
+
+class _FakeNetwork {
+  _FakeNetwork({
+    required this.masterDelay,
+    required this.playlistDelay,
+    this.master = _master,
+  });
+
+  final Duration masterDelay;
+  final Duration playlistDelay;
+  final String master;
+  DateTime now = DateTime(2026, 1, 1, 12);
+  final requested = <String>[];
+  Map<String, String> watchHeaders = const {};
+  Map<String, dynamic> playerBody = const {};
+
+  http.Client client() => MockClient((request) async {
+    final path = request.url.path;
+    requested.add(path);
+    switch (path) {
+      case '/watch':
+        watchHeaders = request.headers;
+        now = now.add(const Duration(milliseconds: 300));
+        return http.Response(_watchPage, 200);
+      case '/youtubei/v1/player':
+        playerBody = jsonDecode(request.body) as Map<String, dynamic>;
+        now = now.add(const Duration(milliseconds: 200));
+        return http.Response(_playerJson, 200);
+      case '/master.m3u8':
+        now = now.add(masterDelay);
+        return http.Response(
+          master,
+          200,
+          headers: {'content-type': 'application/vnd.apple.mpegurl'},
+        );
+      default:
+        now = now.add(playlistDelay);
+        return http.Response(
+          _playlist.toString(),
+          200,
+          headers: {'content-type': 'application/vnd.apple.mpegurl'},
+        );
+    }
+  });
+}
+
+void main() {
+  test('senza lingua usa quella predefinita dell\'app, non l\'inglese', () async {
+    final network = _FakeNetwork(
+      masterDelay: const Duration(milliseconds: 30),
+      playlistDelay: const Duration(milliseconds: 30),
+    );
+    final hls = VisionOsHls(
+      client: network.client(),
+      clock: () => network.now,
+      speedCache: NetworkSpeedCache(),
+    );
+    addTearDown(hls.close);
+
+    await hls.resolve('video');
+
+    final client =
+        (network.playerBody['context'] as Map)['client'] as Map;
+    expect(client['hl'], 'it');
+    expect(client['gl'], 'IT');
+    expect(network.watchHeaders['accept-language'], 'it-IT,it;q=0.9');
+  });
+
+  test('la lingua richiesta guida hl, gl e Accept-Language', () async {
+    final network = _FakeNetwork(
+      masterDelay: const Duration(milliseconds: 30),
+      playlistDelay: const Duration(milliseconds: 30),
+    );
+    final hls = VisionOsHls(
+      client: network.client(),
+      clock: () => network.now,
+      speedCache: NetworkSpeedCache(),
+    );
+    addTearDown(hls.close);
+
+    await hls.resolve('video', languageCode: 'de');
+
+    final client =
+        (network.playerBody['context'] as Map)['client'] as Map;
+    expect(client['hl'], 'de');
+    expect(client['gl'], 'DE');
+    expect(network.watchHeaders['accept-language'], 'de-DE,de;q=0.9');
+  });
+
+  test('preferisce H.264 alla stessa risoluzione di VP9', () async {
+    final network = _FakeNetwork(
+      masterDelay: const Duration(milliseconds: 30),
+      playlistDelay: const Duration(milliseconds: 30),
+      master:
+          '#EXTM3U\n'
+          '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="140",NAME="Italiano",'
+          'DEFAULT=YES,AUTOSELECT=YES\n'
+          '#EXT-X-STREAM-INF:BANDWIDTH=805244,RESOLUTION=640x360,'
+          'CODECS="avc1.4D401E,mp4a.40.2",AUDIO="140"\n'
+          'v360avc.m3u8\n'
+          '#EXT-X-STREAM-INF:BANDWIDTH=924735,RESOLUTION=640x360,'
+          'CODECS="vp09.00.21.08,mp4a.40.2",AUDIO="140"\n'
+          'v360vp9.m3u8\n',
+    );
+    final hls = VisionOsHls(
+      client: network.client(),
+      clock: () => network.now,
+      speedCache: NetworkSpeedCache(),
+    );
+    addTearDown(hls.close);
+
+    final stream = await hls.resolve('video', maxHeight: 360);
+
+    expect(stream!.hlsMaxBitrate, 805244);
+    expect(network.requested, contains('/v360avc.m3u8'));
+    expect(network.requested, isNot(contains('/v360vp9.m3u8')));
+  });
+
+  test('sceglie la qualità misurata sulla banda disponibile', () async {
+    final network = _FakeNetwork(
+      masterDelay: const Duration(milliseconds: 200),
+      playlistDelay: const Duration(milliseconds: 800),
+    );
+    final hls = VisionOsHls(
+      client: network.client(),
+      clock: () => network.now,
+      speedCache: NetworkSpeedCache(),
+    );
+    addTearDown(hls.close);
+
+    final stream = await hls.resolve('video', languageCode: 'it');
+
+    // ~100 KiB in one second is about 800 kbps: a 60% margin leaves 240p.
+    expect(stream, isNotNull);
+    expect(stream!.kind, 'hls');
+    expect(stream.url.toString(), _masterUrl);
+    expect(stream.quality, '240p · HLS');
+    expect(stream.hlsMaxBitrate, 395075);
+    // The probe reads the lightest playlist, not the heaviest.
+    expect(network.requested, contains('/v240.m3u8'));
+    expect(network.requested, isNot(contains('/v1080.m3u8')));
+  });
+
+  test(
+    'non supera il tetto di risoluzione anche con banda abbondante',
+    () async {
+      final network = _FakeNetwork(
+        masterDelay: const Duration(milliseconds: 30),
+        playlistDelay: const Duration(milliseconds: 30),
+      );
+      final hls = VisionOsHls(
+        client: network.client(),
+        clock: () => network.now,
+        speedCache: NetworkSpeedCache(),
+      );
+      addTearDown(hls.close);
+
+      final stream = await hls.resolve('video', maxHeight: 720);
+
+      expect(stream!.quality, '720p · HLS');
+      expect(stream.hlsMaxBitrate, 3801024);
+    },
+  );
+
+  test('senza tetto la banda abbondante prende il 1080p', () async {
+    final network = _FakeNetwork(
+      masterDelay: const Duration(milliseconds: 30),
+      playlistDelay: const Duration(milliseconds: 30),
+    );
+    final hls = VisionOsHls(
+      client: network.client(),
+      clock: () => network.now,
+      speedCache: NetworkSpeedCache(),
+    );
+    addTearDown(hls.close);
+
+    final stream = await hls.resolve('video');
+
+    expect(stream!.quality, '1080p · HLS');
+    expect(stream.hlsMaxBitrate, 7206106);
+  });
+
+  test('riusa la misura recente senza riprovare la rete', () async {
+    final network = _FakeNetwork(
+      masterDelay: const Duration(milliseconds: 200),
+      playlistDelay: const Duration(milliseconds: 800),
+    );
+    final cache = NetworkSpeedCache();
+    final hls = VisionOsHls(
+      client: network.client(),
+      clock: () => network.now,
+      speedCache: cache,
+    );
+    addTearDown(hls.close);
+
+    final first = await hls.resolve('video');
+    final variantFetches = network.requested
+        .where((path) => path.startsWith('/v'))
+        .length;
+    final second = await hls.resolve('video');
+
+    expect(second!.hlsMaxBitrate, first!.hlsMaxBitrate);
+    expect(
+      network.requested.where((path) => path.startsWith('/v')).length,
+      variantFetches,
+      reason: 'una misura recente non deve scaricare un\'altra playlist',
+    );
+  });
+}

@@ -302,6 +302,30 @@ void main() {
     },
   );
 
+  test('su Android il tetto predefinito è 360p', () async {
+    final requests = [
+      _Request(
+        () async => StreamManifest([_hls(360), _hls(720), _hls(1080)]),
+      ),
+      _Request(
+        () async => StreamManifest([_hls(360), _hls(720), _hls(1080)]),
+      ),
+    ];
+    var index = 0;
+    final resolver = StreamResolver(
+      android: true,
+      hlsPreferenceWindow: const Duration(milliseconds: 10),
+      requestFactory: () => requests[index++],
+    );
+    addTearDown(resolver.close);
+
+    final stream = await resolver.resolveVideo('dQw4w9WgXcQ');
+
+    expect(stream.kind, 'hls');
+    expect(stream.quality, '360p · HLS');
+    expect(stream.url.path, '/360.m3u8');
+  });
+
   test('su mobile sceglie HLS entro 720p mantenendo audio e video', () {
     final manifest = StreamManifest([_hls(360), _hls(1080), _hls(720)]);
     final stream = StreamResolver.selectStream(manifest, maxHeight: 720);

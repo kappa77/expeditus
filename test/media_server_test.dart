@@ -210,6 +210,338 @@ void main() {
     expect(segmentReply.body, [9, 8, 7]);
   });
 
+  test('un tetto di banda pubblica solo la rendition scelta', () async {
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+    final requested = <String>[];
+    upstream.listen((request) async {
+      requested.add(request.uri.path);
+      final response = request.response;
+      response.headers.set(
+        HttpHeaders.contentTypeHeader,
+        'application/vnd.apple.mpegurl',
+      );
+      if (request.uri.path == '/master.m3u8') {
+        response.write(
+          '#EXTM3U\n'
+          '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="140",NAME="Italiano",'
+          'DEFAULT=YES,AUTOSELECT=YES\n'
+          '#EXT-X-STREAM-INF:BANDWIDTH=300000,RESOLUTION=426x240,AUDIO="140"\n'
+          'low.m3u8\n'
+          '#EXT-X-STREAM-INF:BANDWIDTH=1200000,RESOLUTION=854x480,AUDIO="140"\n'
+          'mid.m3u8\n'
+          '#EXT-X-STREAM-INF:BANDWIDTH=7200000,RESOLUTION=1920x1080,AUDIO="140"\n'
+          'high.m3u8\n',
+        );
+      } else {
+        response.write('#EXTM3U\n#EXT-X-ENDLIST\n');
+      }
+      await response.close();
+    });
+
+    final local = await server.publishRemote(
+      Uri.parse('http://127.0.0.1:${upstream.port}/master.m3u8'),
+      contentType: 'application/vnd.apple.mpegurl',
+      playlist: true,
+      maxVariantBitrate: 4000000,
+    );
+    final text = String.fromCharCodes((await _get(local)).body);
+    final variants = text
+        .split('\n')
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty && !line.startsWith('#'))
+        .toList();
+    // Exactly one rendition: older libmpv plays the largest picture it finds
+    // in the master, so no other rendition (or bigger picture) is published.
+    expect(variants, hasLength(1));
+    expect(text, contains('BANDWIDTH=1200000'));
+    expect(text, isNot(contains('BANDWIDTH=300000')));
+    expect(text, isNot(contains('BANDWIDTH=7200000')));
+    expect(text, contains('#EXT-X-MEDIA'));
+
+    await _get(Uri.parse(variants.single));
+    expect(requested, contains('/mid.m3u8'));
+    expect(requested, isNot(contains('/low.m3u8')));
+    expect(requested, isNot(contains('/high.m3u8')));
+  });
+
+  test('un tetto di banda lascia un solo gruppo audio', () async {
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+    upstream.listen((request) async {
+      final response = request.response;
+      response.headers.set(
+        HttpHeaders.contentTypeHeader,
+        'application/vnd.apple.mpegurl',
+      );
+      if (request.uri.path == '/master.m3u8') {
+        response.write(
+          '#EXTM3U\n'
+          '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="139",NAME="Low",'
+          'DEFAULT=YES,AUTOSELECT=YES\n'
+          '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="140",NAME="High",'
+          'DEFAULT=YES,AUTOSELECT=YES\n'
+          '#EXT-X-STREAM-INF:BANDWIDTH=395075,RESOLUTION=426x240,AUDIO="139"\n'
+          'low.m3u8\n'
+          '#EXT-X-STREAM-INF:BANDWIDTH=3801024,RESOLUTION=1280x720,AUDIO="140"\n'
+          'high.m3u8\n',
+        );
+      } else {
+        response.write('#EXTM3U\n#EXT-X-ENDLIST\n');
+      }
+      await response.close();
+    });
+
+    final local = await server.publishRemote(
+      Uri.parse('http://127.0.0.1:${upstream.port}/master.m3u8'),
+      contentType: 'application/vnd.apple.mpegurl',
+      playlist: true,
+      maxVariantBitrate: 4000000,
+    );
+    final text = String.fromCharCodes((await _get(local)).body);
+    final audioLines = text
+        .split('\n')
+        .where((line) => line.startsWith('#EXT-X-MEDIA'))
+        .toList();
+    expect(audioLines, hasLength(1));
+    expect(audioLines.single, contains('GROUP-ID="140"'));
+    expect(audioLines.single, contains('DEFAULT=YES'));
+    expect(text, contains('AUDIO="140"'));
+    expect(text, isNot(contains('GROUP-ID="139"')));
+  });
+
+  test('sotto ogni variante il master tiene la più leggera', () async {
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+    upstream.listen((request) async {
+      final response = request.response;
+      response.headers.set(
+        HttpHeaders.contentTypeHeader,
+        'application/vnd.apple.mpegurl',
+      );
+      if (request.uri.path == '/master.m3u8') {
+        response.write(
+          '#EXTM3U\n'
+          '#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\n'
+          'mid.m3u8\n'
+          '#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1280x720\n'
+          'high.m3u8\n',
+        );
+      } else {
+        response.write('#EXTM3U\n#EXT-X-ENDLIST\n');
+      }
+      await response.close();
+    });
+
+    final local = await server.publishRemote(
+      Uri.parse('http://127.0.0.1:${upstream.port}/master.m3u8'),
+      contentType: 'application/vnd.apple.mpegurl',
+      playlist: true,
+      maxVariantBitrate: 100000,
+    );
+    final text = String.fromCharCodes((await _get(local)).body);
+    final variants = text
+        .split('\n')
+        .map((line) => line.trim())
+        .where((line) => line.isNotEmpty && !line.startsWith('#'))
+        .toList();
+    expect(
+      variants,
+      hasLength(1),
+      reason: 'sotto ogni variante resta la più leggera',
+    );
+    expect(text, contains('BANDWIDTH=800000'));
+    expect(text, isNot(contains('BANDWIDTH=3000000')));
+  });
+
+  test('non pubblica una rendition con immagine più grande', () async {
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+    upstream.listen((request) async {
+      final response = request.response;
+      response.headers.set(
+        HttpHeaders.contentTypeHeader,
+        'application/vnd.apple.mpegurl',
+      );
+      if (request.uri.path == '/master.m3u8') {
+        response.write(
+          '#EXTM3U\n'
+          '#EXT-X-STREAM-INF:BANDWIDTH=415677,RESOLUTION=426x240,AUDIO="234"\n'
+          'v240.m3u8\n'
+          '#EXT-X-STREAM-INF:BANDWIDTH=681898,RESOLUTION=640x360,AUDIO="234"\n'
+          'v360.m3u8\n'
+          '#EXT-X-STREAM-INF:BANDWIDTH=673773,RESOLUTION=854x480,AUDIO="234"\n'
+          'v480.m3u8\n'
+          '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="234",LANGUAGE="it",NAME="Italiano",'
+          'DEFAULT=NO,AUTOSELECT=YES\n',
+        );
+      } else {
+        response.write('#EXTM3U\n#EXT-X-ENDLIST\n');
+      }
+      await response.close();
+    });
+
+    final server = MediaServer(
+      addressProvider: () async => InternetAddress.loopbackIPv4,
+      preferredAudioLanguage: 'it',
+    );
+    addTearDown(server.close);
+    final local = await server.publishRemote(
+      Uri.parse('http://127.0.0.1:${upstream.port}/master.m3u8'),
+      contentType: 'application/vnd.apple.mpegurl',
+      playlist: true,
+      maxVariantBitrate: 681898,
+    );
+    final text = String.fromCharCodes((await _get(local)).body);
+    // mpv 0.36 plays the largest picture in the master: the 480p rendition
+    // has a lower bitrate but a bigger picture and must not be published.
+    expect(text, contains('RESOLUTION=640x360'));
+    expect(text, isNot(contains('RESOLUTION=426x240')));
+    expect(text, isNot(contains('RESOLUTION=854x480')));
+  });
+
+  test('la stessa playlist non viene riscaricata a ogni richiesta', () async {
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+    var masterRequests = 0;
+    upstream.listen((request) async {
+      masterRequests++;
+      request.response.headers.set(
+        HttpHeaders.contentTypeHeader,
+        'application/vnd.apple.mpegurl',
+      );
+      request.response.write(
+        '#EXTM3U\n'
+        '#EXT-X-STREAM-INF:BANDWIDTH=800000\n'
+        'child.m3u8\n',
+      );
+      await request.response.close();
+    });
+
+    final local = await server.publishRemote(
+      Uri.parse('http://127.0.0.1:${upstream.port}/master.m3u8'),
+      contentType: 'application/vnd.apple.mpegurl',
+      playlist: true,
+      maxVariantBitrate: 1000000,
+    );
+    final first = String.fromCharCodes((await _get(local)).body);
+    final second = String.fromCharCodes((await _get(local)).body);
+    expect(second, first);
+    expect(masterRequests, 1, reason: 'la seconda richiesta usa la cache');
+  });
+
+  test('tra due lingue nella stessa group sceglie quella dell\'app', () async {
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+    final requested = <String>[];
+    upstream.listen((request) async {
+      requested.add(request.uri.path);
+      final response = request.response;
+      response.headers.set(
+        HttpHeaders.contentTypeHeader,
+        'application/vnd.apple.mpegurl',
+      );
+      if (request.uri.path == '/master.m3u8') {
+        response.write(
+          '#EXTM3U\n'
+          '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="234",LANGUAGE="en-US",'
+          'NAME="American English - dubbed-auto",DEFAULT=NO,AUTOSELECT=YES,'
+          'URI="dub.m3u8"\n'
+          '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="234",LANGUAGE="it",'
+          'NAME="Italiano - original",DEFAULT=NO,AUTOSELECT=YES,'
+          'URI="orig.m3u8"\n'
+          '#EXT-X-STREAM-INF:BANDWIDTH=3801024,RESOLUTION=1280x720,'
+          'AUDIO="234"\n'
+          'video.m3u8\n',
+        );
+      } else {
+        response.write('#EXTM3U\n#EXT-X-ENDLIST\n');
+      }
+      await response.close();
+    });
+
+    final server = MediaServer(
+      addressProvider: () async => InternetAddress.loopbackIPv4,
+      preferredAudioLanguage: 'it',
+    );
+    addTearDown(server.close);
+    final local = await server.publishRemote(
+      Uri.parse('http://127.0.0.1:${upstream.port}/master.m3u8'),
+      contentType: 'application/vnd.apple.mpegurl',
+      playlist: true,
+      maxVariantBitrate: 4000000,
+    );
+    final text = String.fromCharCodes((await _get(local)).body);
+    final audio = text
+        .split('\n')
+        .where((line) => line.startsWith('#EXT-X-MEDIA'))
+        .toList();
+    expect(audio, hasLength(1));
+    expect(audio.single, contains('LANGUAGE="it"'));
+    expect(audio.single, contains('DEFAULT=YES'));
+    expect(text, isNot(contains('dubbed-auto')));
+    expect(text, contains('AUDIO="234"'));
+
+    final audioUri = RegExp(r'URI="([^"]*)"').firstMatch(audio.single)!.group(1)!;
+    await _get(Uri.parse(audioUri));
+    expect(requested, contains('/orig.m3u8'));
+    expect(requested, isNot(contains('/dub.m3u8')));
+  });
+
+  test('senza LANGUAGE riconosce l\'originale dal URI', () async {
+    final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => upstream.close(force: true));
+    final requested = <String>[];
+    upstream.listen((request) async {
+      requested.add(request.uri.path);
+      final response = request.response;
+      response.headers.set(
+        HttpHeaders.contentTypeHeader,
+        'application/vnd.apple.mpegurl',
+      );
+      if (request.uri.path == '/master.m3u8') {
+        response.write(
+          '#EXTM3U\n'
+          '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="233",NAME="Default",'
+          'DEFAULT=NO,AUTOSELECT=YES,'
+          'URI="dub.m3u8?sgoap=clen%3D1%3Bxtags%3Dacont%3Ddubbed-auto:lang%3Den-US"\n'
+          '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="233",NAME="Default",'
+          'DEFAULT=NO,AUTOSELECT=YES,'
+          'URI="orig.m3u8?sgoap=clen%3D1%3Bxtags%3Dacont%3Doriginal:lang%3Dit"\n'
+          '#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360,'
+          'AUDIO="233"\n'
+          'video.m3u8\n',
+        );
+      } else {
+        response.write('#EXTM3U\n#EXT-X-ENDLIST\n');
+      }
+      await response.close();
+    });
+
+    final server = MediaServer(
+      addressProvider: () async => InternetAddress.loopbackIPv4,
+      preferredAudioLanguage: 'it',
+    );
+    addTearDown(server.close);
+    final local = await server.publishRemote(
+      Uri.parse('http://127.0.0.1:${upstream.port}/master.m3u8'),
+      contentType: 'application/vnd.apple.mpegurl',
+      playlist: true,
+      maxVariantBitrate: 1000000,
+    );
+    final text = String.fromCharCodes((await _get(local)).body);
+    final audio = text
+        .split('\n')
+        .where((line) => line.startsWith('#EXT-X-MEDIA'))
+        .toList();
+    expect(audio, hasLength(1));
+    expect(audio.single, contains('DEFAULT=YES'));
+    final audioUri = RegExp(r'URI="([^"]*)"').firstMatch(audio.single)!.group(1)!;
+    await _get(Uri.parse(audioUri));
+    expect(requested, contains('/orig.m3u8'));
+    expect(requested, isNot(contains('/dub.m3u8')));
+  });
+
   test('la traccia audio originale diventa quella predefinita', () async {
     final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => upstream.close(force: true));

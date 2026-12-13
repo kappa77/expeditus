@@ -19,6 +19,7 @@ class ResolvedStream {
     required this.kind,
     this.audioUrl,
     this.audioLanguage,
+    this.hlsMaxBitrate,
   });
 
   final Uri url;
@@ -30,6 +31,12 @@ class ResolvedStream {
   /// audio-only tracks separately.
   final Uri? audioUrl;
   final String? audioLanguage;
+
+  /// Highest HLS variant bandwidth the connection can sustain, measured when
+  /// the manifest was resolved. The local media server publishes that
+  /// rendition (and the one below it), so the player neither starts at the top
+  /// quality nor downloads every rendition playlist.
+  final int? hlsMaxBitrate;
 
   String get mimeType => mimeTypeForStreamKind(kind);
 }
@@ -146,7 +153,11 @@ class StreamResolver {
     bool preferMuxed = false,
     int? maxBytes,
   }) async {
-    maxHeight ??= _android ? 720 : null;
+    // The default cap is the same on every platform: a desktop LAN can
+    // sustain a 4K VP9 rendition, but the decoder then cannot keep up and the
+    // picture stays black while the audio plays. A caller that wants a higher
+    // ceiling passes one explicitly.
+    maxHeight ??= 360;
     if (_closed) throw StateError('Stream resolver closed');
     // HLS first: its segments are small separate requests, so the origin keeps
     // serving them while a progressive signed URL is refused after a few MiB.
@@ -154,7 +165,7 @@ class StreamResolver {
     // no visionOS client, so the synchronous start of the other paths (and the
     // cancel-on-close behaviour) is unchanged.
     if (visionOs != null) {
-      final hls = await _tryHls(videoId);
+      final hls = await _tryHls(videoId, maxHeight: maxHeight);
       if (hls != null) return hls;
     }
     if (_android && !preferMuxed) {
@@ -192,10 +203,14 @@ class StreamResolver {
     throw lastError ?? Exception('No playable stream for this video.');
   }
 
-  Future<ResolvedStream?> _tryHls(String videoId) async {
+  Future<ResolvedStream?> _tryHls(String videoId, {int? maxHeight}) async {
     final visionOs = this.visionOs!;
     try {
-      final stream = await visionOs.resolve(videoId, languageCode: languageCode);
+      final stream = await visionOs.resolve(
+        videoId,
+        languageCode: languageCode,
+        maxHeight: maxHeight,
+      );
       if (stream == null) return null;
       return stream;
     } on Object {
