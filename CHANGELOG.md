@@ -1,5 +1,27 @@
 # Changelog
 
+## 2.7.3
+
+### Fixed
+
+- Playback: a rendition is now chosen from the bytes the origin actually
+  serves, not by stepping down one at a time. When a signed URL is refused,
+  the proxy reports how much it served in total and the page reopens at the
+  current position with the largest rendition that fits, so playback reaches
+  the end instead of stopping or dropping to the smallest one.
+- Playback: a demuxer that cannot read the requested bytes jumps to the end of
+  the file; that jump no longer moves the remembered position, and a stream
+  that ends far before its duration is reported as unusable for that position
+  instead of leaving the picture at the end.
+- Seeking: mpv seeks exactly (`hr-seek`) when the media is reopened, so a
+  fallback no longer repeats the previous few seconds.
+
+### Added
+
+- A long-playback probe that measures backward position jumps and seconds of
+  frozen picture, for the field reports about repeated video and audio that
+  keeps playing while the picture stops.
+
 ## 2.7.2
 
 ### Fixed
