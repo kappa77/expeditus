@@ -1,5 +1,28 @@
 # Changelog
 
+## 2.7.4
+
+### Changed
+
+- Playback: videos are resolved through YouTube's visionOS client, which
+  returns an HLS manifest instead of the progressive URLs that googlevideo
+  throttles. Reading every segment of a 15 minute 1080p video served 330 MiB
+  without a single refusal, where a progressive signed URL refused anything
+  past 5-15 MiB. Long videos now play at full quality instead of stopping part
+  way or dropping to the smallest rendition, and a ten minute skip lands and
+  keeps playing.
+- Playback: HLS is served through the local media server on loopback. The
+  server rewrites the playlists, fetches the segments itself and cuts the exact
+  slice a player asks for, because googlevideo answers a ranged request for a
+  segment with the whole segment. Segment content types are taken from the
+  `file` parameter, so MPEG-TS and fragmented MP4 are distinguished.
+
+### Fixed
+
+- Audio: the HLS master playlist marks every audio rendition as
+  `DEFAULT=NO`, so a player could pick the English auto-dub. The original track
+  is now promoted to the default one.
+
 ## 2.7.3
 
 ### Fixed
