@@ -16,6 +16,9 @@ class StreamPlaybackPolicy {
     final cacheSeconds = android ? '45' : '90';
     return {
       'cache': 'yes',
+      // Reopening the media after a quality fallback must land exactly on the
+      // position being watched, not on the previous keyframe.
+      'hr-seek': 'yes',
       // The bundled libmpv cannot always create its on-disk cache file and
       // logs "Failed to create file cache" on every open. The forward cache is
       // large enough in memory, and keeping it there avoids that false error.

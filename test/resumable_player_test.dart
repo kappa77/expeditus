@@ -22,6 +22,18 @@ class _Decoder extends PlatformPlayer {
     positionController.add(position);
   }
 
+  /// Publishes a duration the way the native player does.
+  void reportDuration(Duration value) {
+    state = state.copyWith(duration: value);
+    durationController.add(value);
+  }
+
+  /// Reports that the media ended.
+  void reportCompleted() {
+    state = state.copyWith(completed: true);
+    completedController.add(true);
+  }
+
   void reportError(String prefix, String text) {
     logController.add(PlayerLog(prefix: prefix, level: 'error', text: text));
   }
@@ -130,6 +142,68 @@ void main() {
     await _flush();
     await player.pause();
   }
+
+  group('stream che finisce presto', () {
+    test('una fine precoce chiede una rendition piu piccola', () async {
+      var unusable = 0;
+      final player = ResumablePlayer(
+        platformPlayer: decoder,
+        clock: () => now,
+        canPlay: () => foreground,
+        canRefresh: () => refreshAllowed,
+        onRefreshError: errors.add,
+        onRenditionUnusable: () => unusable++,
+        stallAfter: null,
+        refreshMedia: (position, attempt) async =>
+            Media('https://example.com/renewed.m3u8', start: position),
+      );
+      addTearDown(player.dispose);
+      await player.open(Media('https://example.com/video.m3u8'));
+      await player.play();
+      decoder.reportDuration(const Duration(minutes: 15));
+      decoder.report(const Duration(minutes: 1));
+      await _flush();
+
+      decoder.reportCompleted();
+      await _flush();
+      await _settle();
+
+      expect(unusable, 1);
+    });
+
+    test('una fine vicina alla durata non e un problema', () async {
+      var unusable = 0;
+      final player = ResumablePlayer(
+        platformPlayer: decoder,
+        clock: () => now,
+        canPlay: () => foreground,
+        canRefresh: () => refreshAllowed,
+        onRefreshError: errors.add,
+        onRenditionUnusable: () => unusable++,
+        stallAfter: null,
+        refreshMedia: (position, attempt) async =>
+            Media('https://example.com/renewed.m3u8', start: position),
+      );
+      addTearDown(player.dispose);
+      await player.open(Media('https://example.com/video.m3u8'));
+      await player.play();
+      decoder.reportDuration(const Duration(minutes: 15));
+      // Approach the end the way playback does, in steps, so the jump guard
+      // does not treat it as a demuxer fallback.
+      for (var second = 10; second <= 895; second += 10) {
+        decoder.report(Duration(seconds: second));
+        await _flush();
+      }
+      decoder.report(const Duration(minutes: 14, seconds: 55));
+      await _flush();
+
+      decoder.reportCompleted();
+      await _flush();
+      await _settle();
+
+      expect(unusable, 0);
+    });
+  });
 
   group('verifica del seek', () {
     ResumablePlayer build({Duration verifyAfter = const Duration(milliseconds: 50)}) {

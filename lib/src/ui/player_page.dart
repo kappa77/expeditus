@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
@@ -64,6 +65,20 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   /// Highest rendition allowed for this playback. It only ever decreases, so a
   /// stream that fits replaces one that cannot be served to the end.
   int? _qualityCeiling;
+
+  /// Bytes the origin served before refusing. The best rendition this session
+  /// can finish is the largest one that fits in it.
+  int? _byteBudget;
+
+  Timer? _budgetTimer;
+
+  /// Smallest budget worth trying; below this nothing can be served.
+  static const _minBudgetBytes = 64 * 1024;
+
+  /// Last allowance measured by this process. The origin throttles ranges for
+  /// every client, so starting from the previous measurement avoids the
+  /// reopen that measuring it again would cost on the next video.
+  static int? _learnedBudget;
   late final LoudnessAnalyzer _loudnessAnalyzer = LoudnessAnalyzer();
   final List<StreamSubscription<dynamic>> _subscriptions = [];
   List<SponsorSegment> _segments = const [];
@@ -119,6 +134,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     // A rendition whose signed URL cannot serve the whole video makes the
     // stream stop part way; each exhaustion steps down to a smaller one.
     _qualityCeiling = widget.initialMaxHeight ?? (isAndroid ? 720 : null);
+    _byteBudget = _learnedBudget;
     _streamProxy = StreamProxy(
       onLog: (message) {
         // Debug-only: field builds have no logging, and stream windows are the
@@ -138,6 +154,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       playbackPolicy: StreamPlaybackPolicy(android: isAndroid),
       refreshMedia: _refreshMedia,
       onRefreshError: _showPlaybackError,
+      onRenditionUnusable: _onRenditionUnusable,
       // Playback continues while the app is backgrounded. The page only
       // stops the player when it is disposed, when the user pauses, or when
       // the stream cannot be recovered.
@@ -198,6 +215,10 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _uiDuration.value = null;
     _lastProgressSave = DateTime.now();
     _player.recovery.addListener(_onRecoveryChanged);
+    _budgetTimer = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) => _checkStreamBudget(),
+    );
     _subscriptions.add(
       _player.stream.playing.listen((playing) {
         final startedAt = _castStartedAt;
@@ -463,23 +484,66 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   Future<ResolvedStream> _resolveWithCeiling() async {
     final ceiling = _qualityCeiling;
+    final budget = _byteBudget;
     final stream = await _streamResolver.resolveVideo(
       widget.video.id,
       maxHeight: ceiling,
       preferMuxed: ceiling != null && ceiling <= 360,
+      maxBytes: budget,
     );
     widget.onStreamResolved?.call(stream);
     return stream;
   }
 
-  /// Steps down one rendition when the current one cannot serve the video to
-  /// the end and reopens at the current position. A lower rendition needs
-  /// fewer bytes per second, so it fits in the window that is available.
-  void _onStreamExhausted() {
+  /// A reopened stream landed somewhere else (usually at the end) because its
+  /// URL cannot serve that offset: descend further and reopen again.
+  void _onRenditionUnusable() {
     if (!mounted) return;
+    final budget = _byteBudget;
+    if (budget != null) {
+      final halved = (budget / 2).round();
+      _byteBudget = halved < _minBudgetBytes ? _minBudgetBytes : halved;
+      _learnedBudget = _byteBudget;
+    }
     final next = _nextLowerHeight(_qualityCeiling);
-    if (next == null || next == _qualityCeiling) return;
-    _qualityCeiling = next;
+    if (next != null) _qualityCeiling = next;
+    debugPrintSynchronously(
+      'StreamProxy: la rendition non serve questa posizione, '
+      'scendo a ${_byteBudget ?? 0} byte / tetto ${_qualityCeiling ?? 'auto'}',
+    );
+    unawaited(_player.recoverNow());
+  }
+
+  /// Watches the proxy for the moment the origin refuses to serve more and
+  /// continues with a rendition that fits. Polled instead of reported so a
+  /// burst of player retries cannot hide the event.
+  void _checkStreamBudget() {
+    final served = _streamProxy.exhaustedAfter;
+    if (served == null || !mounted) return;
+    _onStreamExhausted(served);
+  }
+
+  /// Continues with the best rendition that fits the bytes the origin is
+  /// willing to serve, reopening at the current position.
+  ///
+  /// Stepping down one rendition at a time reopened the media several times and
+  /// could end at the smallest one: the measured allowance is the real limit,
+  /// so the next rendition is chosen to fit inside it in a single hop.
+  void _onStreamExhausted(int servedBytes) {
+    if (!mounted || servedBytes <= 0) return;
+    // Keep a margin: the next URL may serve a little less than this one.
+    final budget = (servedBytes * 0.85).round();
+    final previous = _byteBudget;
+    if (previous != null && budget >= previous) return;
+    _byteBudget = budget;
+    _learnedBudget = budget;
+    final next = _nextLowerHeight(_qualityCeiling);
+    if (next != null) _qualityCeiling = next;
+    // Synchronous so the message is not dropped while the player retries.
+    debugPrintSynchronously(
+      'StreamProxy: budget ${budget ~/ 1024} KiB dopo $servedBytes byte, '
+      'scelgo la rendition piu grande che ci sta',
+    );
     unawaited(_player.recoverNow());
   }
 
@@ -1085,6 +1149,8 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       unawaited(subscription.cancel());
     }
     _subscriptions.clear();
+    _budgetTimer?.cancel();
+    _budgetTimer = null;
     _normalizationEpoch++;
     unawaited(PlaybackKeepAlive.end(_playbackKeepAliveToken));
     unawaited(_loudnessAnalyzer.dispose());

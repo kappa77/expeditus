@@ -136,11 +136,16 @@ class StreamResolver {
     String videoId, {
     int? maxHeight,
     bool preferMuxed = false,
+    int? maxBytes,
   }) async {
     maxHeight ??= _android ? 720 : null;
     if (_closed) throw StateError('Stream resolver closed');
     if (_android && !preferMuxed) {
-      final fast = await _resolveAndroidFast(videoId, maxHeight: maxHeight);
+      final fast = await _resolveAndroidFast(
+        videoId,
+        maxHeight: maxHeight,
+        maxBytes: maxBytes,
+      );
       if (fast != null) return fast;
     }
     // getManifest with several clients waits for ALL of them. Return as soon
@@ -160,6 +165,7 @@ class StreamResolver {
           requireWatchPage: requireWatchPage,
           maxHeight: maxHeight,
           preferMuxed: preferMuxed,
+          maxBytes: maxBytes,
         );
       } catch (error) {
         if (_closed) rethrow;
@@ -172,6 +178,7 @@ class StreamResolver {
   Future<ResolvedStream?> _resolveAndroidFast(
     String videoId, {
     int? maxHeight,
+    int? maxBytes,
   }) async {
     final pending = <StreamManifestRequest>{};
     Future<ResolvedStream?> attempt(YoutubeApiClient client) async {
@@ -181,6 +188,7 @@ class StreamResolver {
           client,
           requireWatchPage: false,
           maxHeight: maxHeight,
+          maxBytes: maxBytes,
           pending: pending,
         );
       } catch (_) {
@@ -232,6 +240,7 @@ class StreamResolver {
     required bool requireWatchPage,
     int? maxHeight,
     bool preferMuxed = false,
+    int? maxBytes,
     Set<StreamManifestRequest>? pending,
   }) async {
     if (_closed) throw StateError('Stream resolver closed');
@@ -257,6 +266,7 @@ class StreamResolver {
         maxHeight: maxHeight,
         preferMuxed: preferMuxed,
         preferredLanguage: languageCode,
+        maxBytes: maxBytes,
       );
     } finally {
       pending?.remove(request);
@@ -281,7 +291,23 @@ class StreamResolver {
     int? maxHeight,
     bool preferMuxed = false,
     String? preferredLanguage,
+    int? maxBytes,
   }) {
+    // A signed URL only serves the first part of a file here, so a rendition
+    // larger than what the origin served can never finish. When a budget is
+    // known, prefer the largest rendition that fits inside it.
+    if (maxBytes != null) {
+      final fitting = _largestFitting(manifest, maxBytes, maxHeight);
+      if (fitting != null) {
+        return ResolvedStream(
+          url: fitting.url,
+          quality: '${fitting.quality} · entro budget',
+          kind: fitting.kind,
+          audioUrl: fitting.audioUrl,
+          audioLanguage: fitting.audioLanguage,
+        );
+      }
+    }
     if (preferMuxed && manifest.muxed.isNotEmpty) {
       final stream = manifest.muxed.withHighestBitrate();
       return ResolvedStream(
@@ -432,6 +458,47 @@ class StreamResolver {
     return sorted.first;
   }
 
+  /// Largest rendition whose media fits in [maxBytes], preferring muxed (one
+  /// file, no external audio) and then the highest resolution that fits.
+  static _BudgetChoice? _largestFitting(
+    StreamManifest manifest,
+    int maxBytes,
+    int? maxHeight,
+  ) {
+    bool heightOk(int height) => maxHeight == null || height <= maxHeight;
+    final muxed = manifest.muxed
+        .where((s) => s.size.totalBytes <= maxBytes && heightOk(s.videoResolution.height))
+        .toList()
+      ..sort((a, b) => b.size.totalBytes.compareTo(a.size.totalBytes));
+    if (muxed.isNotEmpty) {
+      final s = muxed.first;
+      return _BudgetChoice(
+        url: s.url,
+        quality: s.qualityLabel,
+        kind: 'muxed',
+      );
+    }
+    final video = manifest.videoOnly
+        .where((s) => s.size.totalBytes <= maxBytes && heightOk(s.videoResolution.height))
+        .toList()
+      ..sort((a, b) => b.size.totalBytes.compareTo(a.size.totalBytes));
+    if (video.isEmpty) return null;
+    final audio = manifest.audioOnly.isEmpty
+        ? null
+        : _selectAudio(
+            manifest.audioOnly,
+            preferredLanguage: null,
+          );
+    final chosen = video.first;
+    return _BudgetChoice(
+      url: chosen.url,
+      quality: chosen.qualityLabel,
+      kind: 'video',
+      audioUrl: audio?.url,
+      audioLanguage: audio?.audioTrack?.id.split('.').first,
+    );
+  }
+
   /// Resolves a stream for a DLNA renderer.
   ///
   /// A progressive muxed MP4 is the safest format for a TV: many renderers do
@@ -474,4 +541,20 @@ class StreamResolver {
       youtube.close();
     }
   }
+}
+
+class _BudgetChoice {
+  const _BudgetChoice({
+    required this.url,
+    required this.quality,
+    required this.kind,
+    this.audioUrl,
+    this.audioLanguage,
+  });
+
+  final Uri url;
+  final String quality;
+  final String kind;
+  final Uri? audioUrl;
+  final String? audioLanguage;
 }

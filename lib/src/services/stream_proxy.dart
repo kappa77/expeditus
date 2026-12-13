@@ -54,6 +54,11 @@ class StreamProxy {
   /// How many fresh URLs one client request may consume before giving up.
   static const _maxRefreshes = 3;
 
+  /// Bytes the origin served before it refused, or null while it still serves.
+  /// The page watches this to continue with a rendition that fits.
+  int? get exhaustedAfter => _exhaustedAfter;
+  int? _exhaustedAfter;
+
   HttpServer? _server;
   Future<HttpServer>? _starting;
   final _sources = <String, _Source>{};
@@ -74,14 +79,22 @@ class StreamProxy {
     Uri source, {
     required String contentType,
     Future<Uri?> Function()? refresh,
-    void Function()? onExhausted,
+    void Function(int servedBytes)? onExhausted,
   }) async {
     if (_closed) throw StateError('Stream proxy closed');
     final server = await (_server != null
         ? Future.value(_server!)
         : _starting ??= _bind());
     final token = _newToken();
-    _sources[token] = _Source(source, contentType, refresh, onExhausted);
+    _sources[token] = _Source(
+      source,
+      contentType,
+      refresh,
+      (served) {
+        _exhaustedAfter ??= served;
+        onExhausted?.call(served);
+      },
+    );
     // A long session can re-resolve on every recovery; keep the registry small.
     while (_sources.length > 32) {
       _sources.remove(_sources.keys.first);
@@ -396,7 +409,7 @@ class _Source {
 
   /// Called once when this media cannot be served past the signed URL window,
   /// so the caller can continue with a rendition that fits.
-  final void Function()? _onExhausted;
+  final void Function(int servedBytes)? _onExhausted;
   bool _exhaustionReported = false;
 
   /// Total size. googlevideo URLs carry it in `clen`; otherwise it is learned
@@ -405,6 +418,11 @@ class _Source {
 
   /// Bytes this signed URL has served since the URL was (re)adopted.
   int _served = 0;
+
+  /// Bytes this media has served in total, across adopted URLs. This is the
+  /// allowance the origin granted before refusing, which is what the caller
+  /// needs to pick a rendition that fits.
+  int _servedTotal = 0;
 
   /// A URL resolved ahead of time, waiting to replace [uri].
   Uri? _pendingUri;
@@ -423,12 +441,15 @@ class _Source {
     _exhaustedFrom = current == null || start < current ? start : current;
     if (_exhaustionReported) return;
     _exhaustionReported = true;
-    _onExhausted?.call();
+    _onExhausted?.call(_servedTotal);
   }
 
   void clearExhausted() => _exhaustedFrom = null;
 
-  void noteServed(int bytes) => _served += bytes;
+  void noteServed(int bytes) {
+    _served += bytes;
+    _servedTotal += bytes;
+  }
 
   /// Starts resolving the next URL once this one has served [after] bytes.
   ///

@@ -81,12 +81,16 @@ class ResumablePlayer extends Player {
       Duration(seconds: 5),
     ],
     this.decoderRecoveryDelay = const Duration(seconds: 2),
+    this.onRenditionUnusable,
+    this.landingCheckAfter = const Duration(seconds: 3),
+    this.jumpTolerance = const Duration(seconds: 30),
     this.seekVerifyAfter = const Duration(seconds: 6),
     this.playbackPolicy,
   }) : _clock = clock ?? DateTime.now,
        _sleep = sleep ?? _delayed {
     _lastAdvanceAt = _clock();
     _positionSubscription = stream.position.listen(_onPosition);
+    _completedSubscription = stream.completed.listen(_onCompleted);
     _durationSubscription = stream.duration.listen(_onDuration);
     _logSubscription = stream.log.listen(_onLog);
     if (stallAfter != null) {
@@ -102,6 +106,24 @@ class ResumablePlayer extends Player {
 
   final Future<Media> Function(Duration position, int attempt) refreshMedia;
   final void Function(Object error) onRefreshError;
+
+  /// Called when a reopened media cannot serve the position it was asked for:
+  /// the demuxer jumps elsewhere (typically to the end) instead of playing.
+  /// The owner is expected to offer a smaller rendition.
+  final void Function()? onRenditionUnusable;
+
+  /// How long a reopen has to land near its target before it is considered
+  /// unusable for that position.
+  final Duration landingCheckAfter;
+
+  /// A single position update jumping this far forward, into the last stretch
+  /// of the media, is a demuxer fallback rather than playback.
+  final Duration jumpTolerance;
+
+  int _lateJumps = 0;
+
+  /// Number of demuxer jumps that were ignored, for diagnostics.
+  int get ignoredJumps => _lateJumps;
   final bool Function() canPlay;
   final bool Function() canRefresh;
   final StreamPlaybackPolicy? playbackPolicy;
@@ -127,6 +149,8 @@ class ResumablePlayer extends Player {
   Timer? _healthTimer;
   Timer? _decoderRecoveryTimer;
   Timer? _seekVerifyTimer;
+  Timer? _landingCheckTimer;
+  late final StreamSubscription<bool> _completedSubscription;
 
   /// How long a seek may take to show progress before it is reported as
   /// unavailable. Some signed URLs cannot serve the bytes a long jump needs,
@@ -207,6 +231,29 @@ class ResumablePlayer extends Player {
     await policy.apply((name, value) => platform.setProperty(name, value));
   }
 
+  /// A stream that ends far before its duration could not be served any
+  /// further: the origin stopped giving bytes. Ask for a smaller rendition
+  /// instead of leaving the picture at the end of the file.
+  void _onCompleted(bool completed) {
+    if (_disposed || !completed) return;
+    final duration = _duration;
+    if (duration <= Duration.zero) return;
+    if (_position > duration - const Duration(seconds: 10)) return;
+    // isPlaybackIntended is false once `completed` arrives, which is exactly
+    // the case being handled here.
+    if (_opening || _pausedAt != null || _stopped || _media == null) return;
+    final unusable = onRenditionUnusable;
+    if (unusable == null) return;
+    final last = _earlyEndAt;
+    if (last != null && _clock().difference(last) < const Duration(seconds: 5)) {
+      return;
+    }
+    _earlyEndAt = _clock();
+    unusable();
+  }
+
+  DateTime? _earlyEndAt;
+
   void _onDuration(Duration value) {
     if (_disposed || value <= Duration.zero) return;
     _duration = value;
@@ -233,6 +280,13 @@ class ResumablePlayer extends Player {
       _pendingSince = null;
     } else if (value == Duration.zero && _position > Duration.zero) {
       // A decoder reset is not an explicit seek to the beginning.
+      return;
+    } else if (value - _position > jumpTolerance &&
+        value > (_duration > Duration.zero ? _duration - jumpTolerance : value)) {
+      // A demuxer that cannot read the requested bytes jumps forward, usually
+      // to the end of the file. That is not playback: keeping the position
+      // would make every recovery reopen at the wrong place.
+      _lateJumps++;
       return;
     }
     if (value == _position) return;
@@ -372,15 +426,24 @@ class ResumablePlayer extends Player {
   ///
   /// Used when the stream cannot continue as it is, for example when the
   /// signed URL stopped serving and a lower rendition is needed.
-  Future<void> recoverNow() => _recover();
+  Future<void> recoverNow() => _recover(force: true);
 
-  Future<void> _recover({Duration? at}) async {
+  Future<void> _recover({Duration? at, bool force = false}) async {
+    if (force && _opening && !_recovering) return;
+    // A forced recovery is the owner's answer to "this rendition cannot play
+    // here", which often arrives after playback already paused on completion.
+    if (force) {
+      _pausedAt = null;
+      _stopped = false;
+    }
     if (_disposed ||
         _recovering ||
         _opening ||
         _pausedAt != null ||
         !canRefresh() ||
-        (!isPlaybackIntended && !(state.completed && !_isAtEnd))) {
+        (!force &&
+            !isPlaybackIntended &&
+            !(state.completed && !_isAtEnd))) {
       return;
     }
     final now = _clock();
@@ -473,6 +536,7 @@ class ResumablePlayer extends Player {
           await super.play();
           if (!_isCurrent(generation)) return false;
           _setRecovery(const StreamRecoveryStatus.idle());
+          _scheduleLandingCheck(target, generation);
           return true;
         } catch (error) {
           attemptError = error;
@@ -671,6 +735,8 @@ class ResumablePlayer extends Player {
     _decoderRecoveryTimer = null;
     _seekVerifyTimer?.cancel();
     _seekVerifyTimer = null;
+    _landingCheckTimer?.cancel();
+    _landingCheckTimer = null;
     _recoveryFuture = null;
     _setRecovery(const StreamRecoveryStatus.idle());
     return super.pause();
@@ -694,6 +760,30 @@ class ResumablePlayer extends Player {
     _setRecovery(const StreamRecoveryStatus.idle());
     await super.seek(duration);
     _verifySeek(duration);
+  }
+
+  /// Watches where a reopened stream actually landed.
+  ///
+  /// A rendition whose signed URL cannot serve the requested offset makes the
+  /// demuxer jump forward, often to the end, instead of playing. That is not a
+  /// seek failure and the stall watchdog would not catch it either, because the
+  /// position did advance; the owner is told so it can pick a smaller rendition.
+  void _scheduleLandingCheck(Duration target, int generation) {
+    _landingCheckTimer?.cancel();
+    _landingCheckTimer = Timer(landingCheckAfter, () {
+      _landingCheckTimer = null;
+      if (_disposed || !_isCurrent(generation) || _pausedAt != null) return;
+      final position = state.position;
+      final duration = state.duration;
+      final farAhead = position > target + const Duration(seconds: 10);
+      final nearEnd =
+          duration > Duration.zero &&
+          target < duration - const Duration(seconds: 10);
+      if (!farAhead || !nearEnd) return;
+      if (onRenditionUnusable == null) return;
+      _setRecovery(StreamRecoveryStatus.idle());
+      onRenditionUnusable!();
+    });
   }
 
   /// Reopens the media at [target] when a seek cannot start playing.
@@ -749,6 +839,8 @@ class ResumablePlayer extends Player {
     _decoderRecoveryTimer = null;
     _seekVerifyTimer?.cancel();
     _seekVerifyTimer = null;
+    _landingCheckTimer?.cancel();
+    _landingCheckTimer = null;
     _recoveryFuture = null;
     _setRecovery(const StreamRecoveryStatus.idle());
     return super.stop();
@@ -775,8 +867,10 @@ class ResumablePlayer extends Player {
     _healthTimer?.cancel();
     _decoderRecoveryTimer?.cancel();
     _seekVerifyTimer?.cancel();
+    _landingCheckTimer?.cancel();
     await Future.wait([
       _positionSubscription.cancel(),
+      _completedSubscription.cancel(),
       _durationSubscription.cancel(),
       _logSubscription.cancel(),
     ]);
