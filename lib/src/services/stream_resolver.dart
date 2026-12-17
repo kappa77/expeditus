@@ -202,6 +202,8 @@ class StreamResolver {
     int? maxHeight,
     bool preferMuxed = false,
     int? maxBytes,
+    int? renditionHeight,
+    String? audioTrackKey,
   }) async {
     // The default cap is the same on every platform: a desktop LAN can
     // sustain a 4K VP9 rendition, but the decoder then cannot keep up and the
@@ -215,7 +217,12 @@ class StreamResolver {
     // no visionOS client, so the synchronous start of the other paths (and the
     // cancel-on-close behaviour) is unchanged.
     if (visionOs != null) {
-      final hls = await _tryHls(videoId, maxHeight: maxHeight);
+      final hls = await _tryHls(
+        videoId,
+        maxHeight: maxHeight,
+        renditionHeight: renditionHeight,
+        audioTrackKey: audioTrackKey,
+      );
       if (hls != null) return hls;
     }
     if (_android && !preferMuxed) {
@@ -223,6 +230,8 @@ class StreamResolver {
         videoId,
         maxHeight: maxHeight,
         maxBytes: maxBytes,
+        renditionHeight: renditionHeight,
+        audioTrackKey: audioTrackKey,
       );
       if (fast != null) return fast;
     }
@@ -244,6 +253,8 @@ class StreamResolver {
           maxHeight: maxHeight,
           preferMuxed: preferMuxed,
           maxBytes: maxBytes,
+          renditionHeight: renditionHeight,
+          audioTrackKey: audioTrackKey,
         );
       } catch (error) {
         if (_closed) rethrow;
@@ -253,13 +264,20 @@ class StreamResolver {
     throw lastError ?? Exception('No playable stream for this video.');
   }
 
-  Future<ResolvedStream?> _tryHls(String videoId, {int? maxHeight}) async {
+  Future<ResolvedStream?> _tryHls(
+    String videoId, {
+    int? maxHeight,
+    int? renditionHeight,
+    String? audioTrackKey,
+  }) async {
     final visionOs = this.visionOs!;
     try {
       final stream = await visionOs.resolve(
         videoId,
         languageCode: languageCode,
         maxHeight: maxHeight,
+        renditionHeight: renditionHeight,
+        audioTrackKey: audioTrackKey,
       );
       if (stream == null) return null;
       return stream;
@@ -273,6 +291,8 @@ class StreamResolver {
     String videoId, {
     int? maxHeight,
     int? maxBytes,
+    int? renditionHeight,
+    String? audioTrackKey,
   }) async {
     final pending = <StreamManifestRequest>{};
     Future<ResolvedStream?> attempt(YoutubeApiClient client) async {
@@ -283,6 +303,8 @@ class StreamResolver {
           requireWatchPage: false,
           maxHeight: maxHeight,
           maxBytes: maxBytes,
+          renditionHeight: renditionHeight,
+          audioTrackKey: audioTrackKey,
           pending: pending,
         );
       } catch (_) {
@@ -335,6 +357,8 @@ class StreamResolver {
     int? maxHeight,
     bool preferMuxed = false,
     int? maxBytes,
+    int? renditionHeight,
+    String? audioTrackKey,
     Set<StreamManifestRequest>? pending,
   }) async {
     if (_closed) throw StateError('Stream resolver closed');
@@ -361,6 +385,8 @@ class StreamResolver {
         preferMuxed: preferMuxed,
         preferredLanguage: languageCode,
         maxBytes: maxBytes,
+        renditionHeight: renditionHeight,
+        audioTrackKey: audioTrackKey,
       );
     } finally {
       pending?.remove(request);
@@ -387,12 +413,24 @@ class StreamResolver {
     bool preferMuxed = false,
     String? preferredLanguage,
     int? maxBytes,
+    int? renditionHeight,
+    String? audioTrackKey,
   }) {
+    // An explicit rendition replaces the ceiling: the user may ask for a
+    // height above the automatic 360p cap.
+    final effectiveMaxHeight = renditionHeight ?? maxHeight;
+    final renditions = _renditionsFor(manifest);
     // A signed URL only serves the first part of a file here, so a rendition
     // larger than what the origin served can never finish. When a budget is
     // known, prefer the largest rendition that fits inside it.
     if (maxBytes != null) {
-      final fitting = _largestFitting(manifest, maxBytes, maxHeight);
+      final fitting = _largestFitting(
+        manifest,
+        maxBytes,
+        effectiveMaxHeight,
+        preferredLanguage: preferredLanguage,
+        trackKey: audioTrackKey,
+      );
       if (fitting != null) {
         return ResolvedStream(
           url: fitting.url,
@@ -400,6 +438,10 @@ class StreamResolver {
           kind: fitting.kind,
           audioUrl: fitting.audioUrl,
           audioLanguage: fitting.audioLanguage,
+          renditions: renditions,
+          audioTracks: fitting.audioTracks,
+          activeRenditionHeight: fitting.height,
+          activeAudioTrackKey: fitting.activeAudioTrackKey,
         );
       }
     }
@@ -409,15 +451,17 @@ class StreamResolver {
         url: stream.url,
         quality: '${stream.qualityLabel} · muxed',
         kind: 'muxed',
+        renditions: renditions,
+        activeRenditionHeight: stream.videoResolution.height,
       );
     }
 
     final hlsMuxed = manifest.hls.whereType<HlsMuxedStreamInfo>().toList();
     if (hlsMuxed.isNotEmpty) {
-      final eligible = maxHeight == null
+      final eligible = effectiveMaxHeight == null
           ? hlsMuxed
           : hlsMuxed
-                .where((s) => s.videoResolution.height <= maxHeight)
+                .where((s) => s.videoResolution.height <= effectiveMaxHeight)
                 .toList();
       eligible.sort((a, b) {
         final resolution = b.videoResolution.height.compareTo(
@@ -438,6 +482,8 @@ class StreamResolver {
         url: stream.url,
         quality: '${stream.qualityLabel} · HLS',
         kind: 'hls',
+        renditions: renditions,
+        activeRenditionHeight: stream.videoResolution.height,
       );
     }
 
@@ -447,13 +493,17 @@ class StreamResolver {
         url: stream.url,
         quality: '${stream.qualityLabel} · muxed',
         kind: 'muxed',
+        renditions: renditions,
+        activeRenditionHeight: stream.videoResolution.height,
       );
     }
 
     final fallback = _selectSplitStream(
       manifest,
-      maxHeight: maxHeight,
+      maxHeight: effectiveMaxHeight,
       preferredLanguage: preferredLanguage,
+      trackKey: audioTrackKey,
+      renditions: renditions,
     );
     if (fallback != null) return fallback;
 
@@ -461,8 +511,15 @@ class StreamResolver {
       final stream = _selectAudio(
         manifest.audioOnly,
         preferredLanguage: preferredLanguage,
+        trackKey: audioTrackKey,
       );
-      return ResolvedStream(url: stream.url, quality: 'audio', kind: 'audio');
+      return ResolvedStream(
+        url: stream.url,
+        quality: 'audio',
+        kind: 'audio',
+        audioTracks: _audioTracksFor(manifest.audioOnly),
+        activeAudioTrackKey: _audioKey(stream),
+      );
     }
 
     throw Exception('No playable stream for this video.');
@@ -472,6 +529,8 @@ class StreamResolver {
     StreamManifest manifest, {
     required int? maxHeight,
     required String? preferredLanguage,
+    required String? trackKey,
+    required List<StreamRendition> renditions,
   }) {
     if (manifest.videoOnly.isEmpty || manifest.audioOnly.isEmpty) return null;
 
@@ -479,6 +538,7 @@ class StreamResolver {
     final audio = _selectAudio(
       manifest.audioOnly,
       preferredLanguage: preferredLanguage,
+      trackKey: trackKey,
     );
     final language = audio.audioTrack?.id.split('.').first;
     return ResolvedStream(
@@ -487,7 +547,76 @@ class StreamResolver {
       kind: 'video',
       audioUrl: audio.url,
       audioLanguage: language,
+      renditions: renditions,
+      audioTracks: _audioTracksFor(manifest.audioOnly),
+      activeRenditionHeight: video.videoResolution.height,
+      activeAudioTrackKey: _audioKey(audio),
     );
+  }
+
+  /// One menu entry per height, H.264 when the manifest offers any codec at
+  /// that height, highest bitrate at it.
+  static List<StreamRendition> _renditionsFor(StreamManifest manifest) {
+    final video = <VideoStreamInfo>[
+      ...manifest.hls.whereType<HlsMuxedStreamInfo>(),
+      ...manifest.muxed,
+      ...manifest.videoOnly,
+    ];
+    final byHeight = <int, List<VideoStreamInfo>>{};
+    for (final stream in video) {
+      final height = stream.videoResolution.height;
+      if (height <= 0) continue;
+      byHeight.putIfAbsent(height, () => []).add(stream);
+    }
+    final heights = byHeight.keys.toList()..sort();
+    return [
+      for (final height in heights)
+        StreamRendition(
+          height: height,
+          bitrate: _heaviestAtHeight(byHeight[height]!).bitrate.bitsPerSecond,
+        ),
+    ];
+  }
+
+  static VideoStreamInfo _heaviestAtHeight(List<VideoStreamInfo> streams) {
+    final avc = streams
+        .where((stream) => _videoCodecRank(stream) == 3)
+        .toList();
+    final pool = avc.isNotEmpty ? avc : streams;
+    return pool.reduce(
+      (a, b) => b.bitrate.bitsPerSecond > a.bitrate.bitsPerSecond ? b : a,
+    );
+  }
+
+  /// Audio menu entries, one per key: the same language can appear more than
+  /// once at different bitrates.
+  static List<StreamAudioTrack> _audioTracksFor(
+    List<AudioOnlyStreamInfo> streams,
+  ) {
+    final seen = <String>{};
+    final tracks = <StreamAudioTrack>[];
+    for (final stream in streams) {
+      final key = _audioKey(stream);
+      if (key.isEmpty || !seen.add(key)) continue;
+      tracks.add(
+        StreamAudioTrack(
+          key: key,
+          label: stream.audioTrack?.displayName ?? key,
+          language: key,
+          original: (stream.audioTrack?.displayName ?? '')
+              .toLowerCase()
+              .contains('original'),
+        ),
+      );
+    }
+    return tracks;
+  }
+
+  /// Stable audio identity: the language prefix of the track id.
+  static String _audioKey(AudioOnlyStreamInfo stream) {
+    final id = (stream.audioTrack?.id ?? '').trim();
+    if (id.isNotEmpty) return id.split('.').first;
+    return (stream.audioTrack?.displayName ?? '').trim();
   }
 
   static VideoOnlyStreamInfo _selectVideo(
@@ -513,7 +642,7 @@ class StreamResolver {
     return candidates.first;
   }
 
-  static int _videoCodecRank(VideoOnlyStreamInfo stream) {
+  static int _videoCodecRank(VideoStreamInfo stream) {
     final codec = stream.videoCodec.toLowerCase();
     if (codec.startsWith('avc1') || codec.contains('h264')) return 3;
     if (codec.startsWith('vp9') || codec.contains('vp09')) return 2;
@@ -524,13 +653,23 @@ class StreamResolver {
   static AudioOnlyStreamInfo _selectAudio(
     List<AudioOnlyStreamInfo> streams, {
     required String? preferredLanguage,
+    String? trackKey,
   }) {
     final preferred = preferredLanguage?.toLowerCase();
+    final wanted = trackKey?.trim().toLowerCase();
     int score(AudioOnlyStreamInfo stream) {
       final track = stream.audioTrack;
       final name = (track?.displayName ?? '').toLowerCase();
       final id = (track?.id ?? '').toLowerCase();
       var value = 0;
+      if (wanted != null &&
+          wanted.isNotEmpty &&
+          (id == wanted ||
+              id.startsWith('$wanted.') ||
+              id.startsWith('$wanted-') ||
+              name == wanted)) {
+        value += 1000;
+      }
       if (name.contains('original')) value += 100;
       if (track?.audioIsDefault == true) value += 50;
       if (preferred != null &&
@@ -558,8 +697,10 @@ class StreamResolver {
   static _BudgetChoice? _largestFitting(
     StreamManifest manifest,
     int maxBytes,
-    int? maxHeight,
-  ) {
+    int? maxHeight, {
+    required String? preferredLanguage,
+    String? trackKey,
+  }) {
     bool heightOk(int height) => maxHeight == null || height <= maxHeight;
     final muxed =
         manifest.muxed
@@ -572,7 +713,12 @@ class StreamResolver {
           ..sort((a, b) => b.size.totalBytes.compareTo(a.size.totalBytes));
     if (muxed.isNotEmpty) {
       final s = muxed.first;
-      return _BudgetChoice(url: s.url, quality: s.qualityLabel, kind: 'muxed');
+      return _BudgetChoice(
+        url: s.url,
+        quality: s.qualityLabel,
+        kind: 'muxed',
+        height: s.videoResolution.height,
+      );
     }
     final video =
         manifest.videoOnly
@@ -586,7 +732,11 @@ class StreamResolver {
     if (video.isEmpty) return null;
     final audio = manifest.audioOnly.isEmpty
         ? null
-        : _selectAudio(manifest.audioOnly, preferredLanguage: null);
+        : _selectAudio(
+            manifest.audioOnly,
+            preferredLanguage: preferredLanguage,
+            trackKey: trackKey,
+          );
     final chosen = video.first;
     return _BudgetChoice(
       url: chosen.url,
@@ -594,6 +744,11 @@ class StreamResolver {
       kind: 'video',
       audioUrl: audio?.url,
       audioLanguage: audio?.audioTrack?.id.split('.').first,
+      height: chosen.videoResolution.height,
+      audioTracks: audio == null
+          ? const []
+          : _audioTracksFor(manifest.audioOnly),
+      activeAudioTrackKey: audio == null ? null : _audioKey(audio),
     );
   }
 
@@ -648,6 +803,9 @@ class _BudgetChoice {
     required this.kind,
     this.audioUrl,
     this.audioLanguage,
+    this.height,
+    this.audioTracks = const [],
+    this.activeAudioTrackKey,
   });
 
   final Uri url;
@@ -655,4 +813,7 @@ class _BudgetChoice {
   final String kind;
   final Uri? audioUrl;
   final String? audioLanguage;
+  final int? height;
+  final List<StreamAudioTrack> audioTracks;
+  final String? activeAudioTrackKey;
 }

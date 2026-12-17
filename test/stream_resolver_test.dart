@@ -304,12 +304,8 @@ void main() {
 
   test('su Android il tetto predefinito è 360p', () async {
     final requests = [
-      _Request(
-        () async => StreamManifest([_hls(360), _hls(720), _hls(1080)]),
-      ),
-      _Request(
-        () async => StreamManifest([_hls(360), _hls(720), _hls(1080)]),
-      ),
+      _Request(() async => StreamManifest([_hls(360), _hls(720), _hls(1080)])),
+      _Request(() async => StreamManifest([_hls(360), _hls(720), _hls(1080)])),
     ];
     var index = 0;
     final resolver = StreamResolver(
@@ -452,5 +448,55 @@ void main() {
     );
     expect(stream.kind, 'muxed');
     expect(stream.quality, '360p · muxed');
+  });
+
+  test('la rendition richiesta sceglie l’altezza esatta', () {
+    final stream = StreamResolver.selectStream(
+      StreamManifest([_hls(360), _hls(720), _hls(1080)]),
+      maxHeight: 360,
+      renditionHeight: 720,
+    );
+
+    expect(stream.quality, '720p · HLS');
+    expect(stream.url.path, '/720.m3u8');
+    expect(stream.activeRenditionHeight, 720);
+  });
+
+  test('elenca le rendition progressive una volta per altezza', () {
+    final stream = StreamResolver.selectStream(
+      StreamManifest([
+        _videoOnly(1080, bitrate: 3000000),
+        _videoOnly(1080, codec: 'av01.0.08M.08', bitrate: 2000000),
+        _videoOnly(720, codec: 'avc1.640028'),
+        _audio('it.4', 'Italian original', isDefault: true),
+      ]),
+    );
+
+    expect(stream.renditions.map((r) => r.height), [720, 1080]);
+    expect(stream.renditions.last.bitrate, 3000000);
+    expect(stream.activeRenditionHeight, 1080);
+  });
+
+  test('la traccia audio richiesta vince sull’originale', () {
+    final stream = StreamResolver.selectStream(
+      StreamManifest([
+        _videoOnly(1080),
+        _audio('en-US.10', 'English original', isDefault: true),
+        _audio('it.4', 'Italian', isDefault: false),
+      ]),
+      audioTrackKey: 'it',
+    );
+
+    expect(stream.audioUrl?.path, contains('audio-it.4-140.m4a'));
+    expect(stream.activeAudioTrackKey, 'it');
+    expect(stream.audioTracks.map((track) => track.key), ['en-US', 'it']);
+  });
+
+  test('un muxed non espone tracce audio separate', () {
+    final stream = StreamResolver.selectStream(StreamManifest([_muxed(360)]));
+
+    expect(stream.renditions.map((r) => r.height), [360]);
+    expect(stream.activeRenditionHeight, 360);
+    expect(stream.audioTracks, isEmpty);
   });
 }
