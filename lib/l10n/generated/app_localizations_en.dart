@@ -790,6 +790,18 @@ class AppLocalizationsEn extends AppLocalizations {
   String get playbackSpeed => 'Playback speed';
 
   @override
+  String get videoQuality => 'Video quality';
+
+  @override
+  String get audioTrack => 'Audio track';
+
+  @override
+  String get qualityAuto => 'Auto';
+
+  @override
+  String get audioOriginal => 'Original';
+
+  @override
   String get markedWatched => 'Marked as watched';
 
   @override

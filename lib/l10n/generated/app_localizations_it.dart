@@ -792,6 +792,18 @@ class AppLocalizationsIt extends AppLocalizations {
   String get playbackSpeed => 'Velocità di riproduzione';
 
   @override
+  String get videoQuality => 'Qualità video';
+
+  @override
+  String get audioTrack => 'Traccia audio';
+
+  @override
+  String get qualityAuto => 'Automatica';
+
+  @override
+  String get audioOriginal => 'Originale';
+
+  @override
   String get markedWatched => 'Segnato come visto';
 
   @override

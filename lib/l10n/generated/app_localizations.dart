@@ -1344,6 +1344,30 @@ abstract class AppLocalizations {
   /// **'Playback speed'**
   String get playbackSpeed;
 
+  /// No description provided for @videoQuality.
+  ///
+  /// In en, this message translates to:
+  /// **'Video quality'**
+  String get videoQuality;
+
+  /// No description provided for @audioTrack.
+  ///
+  /// In en, this message translates to:
+  /// **'Audio track'**
+  String get audioTrack;
+
+  /// No description provided for @qualityAuto.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto'**
+  String get qualityAuto;
+
+  /// No description provided for @audioOriginal.
+  ///
+  /// In en, this message translates to:
+  /// **'Original'**
+  String get audioOriginal;
+
   /// No description provided for @markedWatched.
   ///
   /// In en, this message translates to:

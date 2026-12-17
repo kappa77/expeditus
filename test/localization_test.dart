@@ -38,6 +38,14 @@ void main() {
     expect(en.normalizeVolume, 'Raise volume');
     expect(de.normalizeVolume, 'Lautstärke anheben');
     expect(es.normalizeVolume, 'Subir el volumen');
+
+    expect(it.videoQuality, 'Qualità video');
+    expect(en.videoQuality, 'Video quality');
+    expect(de.videoQuality, 'Videoqualität');
+    expect(es.videoQuality, 'Calidad de vídeo');
+    expect(it.audioTrack, 'Traccia audio');
+    expect(it.qualityAuto, 'Automatica');
+    expect(it.audioOriginal, 'Originale');
   });
 
   test('la lingua scelta viene salvata e applicata', () async {
