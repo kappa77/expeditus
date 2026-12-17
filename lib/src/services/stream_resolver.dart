@@ -417,9 +417,12 @@ class StreamResolver {
     String? audioTrackKey,
   }) {
     // An explicit rendition replaces the ceiling: the user may ask for a
-    // height above the automatic 360p cap.
-    final effectiveMaxHeight = renditionHeight ?? maxHeight;
+    // height above the automatic 360p cap. A height the manifest does not
+    // offer resolves to the closest lower one (else the lowest), so the choice
+    // matches a menu entry and the button can follow it.
     final renditions = _renditionsFor(manifest);
+    final targetHeight = _targetHeight(renditions, renditionHeight);
+    final effectiveMaxHeight = targetHeight ?? maxHeight;
     // A signed URL only serves the first part of a file here, so a rendition
     // larger than what the origin served can never finish. When a budget is
     // known, prefer the largest rendition that fits inside it.
@@ -446,14 +449,55 @@ class StreamResolver {
       }
     }
     if (preferMuxed && manifest.muxed.isNotEmpty) {
-      final stream = manifest.muxed.withHighestBitrate();
-      return ResolvedStream(
-        url: stream.url,
-        quality: '${stream.qualityLabel} · muxed',
-        kind: 'muxed',
-        renditions: renditions,
-        activeRenditionHeight: stream.videoResolution.height,
+      final stream = targetHeight == null
+          ? manifest.muxed.withHighestBitrate()
+          : _atHeight(manifest.muxed, targetHeight);
+      if (stream != null) {
+        return ResolvedStream(
+          url: stream.url,
+          quality: '${stream.qualityLabel} · muxed',
+          kind: 'muxed',
+          renditions: renditions,
+          activeRenditionHeight: stream.videoResolution.height,
+        );
+      }
+    }
+
+    // An explicit height must reach the rendition the menu showed, even when
+    // it is a video-only one above a smaller muxed: the muxed and HLS-muxed
+    // branches below would otherwise keep the smaller picture.
+    if (targetHeight != null) {
+      final hlsAtTarget = _atHeight(
+        manifest.hls.whereType<HlsMuxedStreamInfo>(),
+        targetHeight,
       );
+      if (hlsAtTarget != null) {
+        return ResolvedStream(
+          url: hlsAtTarget.url,
+          quality: '${hlsAtTarget.qualityLabel} · HLS',
+          kind: 'hls',
+          renditions: renditions,
+          activeRenditionHeight: targetHeight,
+        );
+      }
+      final muxedAtTarget = _atHeight(manifest.muxed, targetHeight);
+      if (muxedAtTarget != null) {
+        return ResolvedStream(
+          url: muxedAtTarget.url,
+          quality: '${muxedAtTarget.qualityLabel} · muxed',
+          kind: 'muxed',
+          renditions: renditions,
+          activeRenditionHeight: targetHeight,
+        );
+      }
+      final split = _selectSplitStream(
+        manifest,
+        maxHeight: targetHeight,
+        preferredLanguage: preferredLanguage,
+        trackKey: audioTrackKey,
+        renditions: renditions,
+      );
+      if (split != null) return split;
     }
 
     final hlsMuxed = manifest.hls.whereType<HlsMuxedStreamInfo>().toList();
@@ -488,7 +532,13 @@ class StreamResolver {
     }
 
     if (manifest.muxed.isNotEmpty) {
-      final stream = manifest.muxed.withHighestBitrate();
+      final eligible = targetHeight == null
+          ? manifest.muxed
+          : manifest.muxed
+                .where((s) => s.videoResolution.height <= targetHeight)
+                .toList();
+      final pool = eligible.isNotEmpty ? eligible : manifest.muxed;
+      final stream = pool.withHighestBitrate();
       return ResolvedStream(
         url: stream.url,
         quality: '${stream.qualityLabel} · muxed',
@@ -617,6 +667,34 @@ class StreamResolver {
     final id = (stream.audioTrack?.id ?? '').trim();
     if (id.isNotEmpty) return id.split('.').first;
     return (stream.audioTrack?.displayName ?? '').trim();
+  }
+
+  /// The menu entry an explicit request resolves to: the exact height when
+  /// offered, otherwise the closest lower, otherwise the lowest.
+  static int? _targetHeight(List<StreamRendition> renditions, int? requested) {
+    if (requested == null) return null;
+    if (renditions.isEmpty) return requested;
+    final heights = renditions.map((rendition) => rendition.height).toList()
+      ..sort();
+    if (heights.contains(requested)) return requested;
+    final below = heights.where((height) => height < requested);
+    return below.isNotEmpty ? below.last : heights.first;
+  }
+
+  /// The heaviest stream exactly at [height], or null.
+  static T? _atHeight<T extends VideoStreamInfo>(
+    Iterable<T> streams,
+    int height,
+  ) {
+    T? best;
+    for (final stream in streams) {
+      if (stream.videoResolution.height != height) continue;
+      if (best == null ||
+          stream.bitrate.bitsPerSecond > best.bitrate.bitsPerSecond) {
+        best = stream;
+      }
+    }
+    return best;
   }
 
   static VideoOnlyStreamInfo _selectVideo(

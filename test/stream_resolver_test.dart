@@ -499,4 +499,63 @@ void main() {
     expect(stream.activeRenditionHeight, 360);
     expect(stream.audioTracks, isEmpty);
   });
+
+  test('la rendition richiesta supera un muxed più piccolo', () {
+    final stream = StreamResolver.selectStream(
+      StreamManifest([
+        _muxed(360),
+        _videoOnly(1080),
+        _audio('it.4', 'Italian original', isDefault: true),
+      ]),
+      renditionHeight: 1080,
+    );
+
+    expect(stream.kind, 'video');
+    expect(stream.quality, '1080p · video+audio');
+    expect(stream.activeRenditionHeight, 1080);
+    expect(stream.url.path, contains('/1080-avc1'));
+    expect(stream.audioUrl, isNotNull);
+  });
+
+  test('la rendition richiesta non scende a un muxed HLS più basso', () {
+    final stream = StreamResolver.selectStream(
+      StreamManifest([
+        _hls(360),
+        _videoOnly(1080),
+        _audio('it.4', 'Italian original', isDefault: true),
+      ]),
+      renditionHeight: 1080,
+    );
+
+    expect(stream.kind, 'video');
+    expect(stream.activeRenditionHeight, 1080);
+  });
+
+  test('un muxed all’altezza richiesta resta preferito', () {
+    final stream = StreamResolver.selectStream(
+      StreamManifest([
+        _muxed(720),
+        _videoOnly(1080),
+        _audio('it.4', 'Italian original', isDefault: true),
+      ]),
+      renditionHeight: 720,
+    );
+
+    expect(stream.kind, 'muxed');
+    expect(stream.activeRenditionHeight, 720);
+  });
+
+  test('la rendition richiesta non prende un muxed più alto', () {
+    final stream = StreamResolver.selectStream(
+      StreamManifest([
+        _muxed(720),
+        _videoOnly(480),
+        _audio('it.4', 'Italian original', isDefault: true),
+      ]),
+      renditionHeight: 480,
+    );
+
+    expect(stream.kind, 'video');
+    expect(stream.activeRenditionHeight, 480);
+  });
 }
