@@ -23,12 +23,14 @@ import '../theme.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../util/cast_error_text.dart';
 import '../util/format.dart';
+import '../util/stream_choices.dart';
 import '../util/l10n.dart';
 import '../util/platform.dart';
 import '../util/playback_rates.dart';
 import '../util/seek_accumulator.dart';
 import 'cast_dialog.dart';
 import 'cast_waiting_cover.dart';
+import 'player_stream_menu.dart';
 import 'video_outline_dialog.dart';
 
 class PlayerPage extends StatefulWidget {
@@ -132,6 +134,25 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   Future<void>? _errorPause;
   int _normalizationEpoch = 0;
   double _normalizationGainDb = 0;
+
+  /// Renditions and audio tracks of the current video, shown by the two
+  /// app-bar buttons.
+  List<StreamRendition> _renditions = const [];
+  List<StreamAudioTrack> _audioTracks = const [];
+
+  /// Explicit height chosen by the viewer; null is the automatic choice.
+  int? _selectedRenditionHeight;
+
+  /// Height the resolver actually honoured, including the automatic pick.
+  int? _activeRenditionHeight;
+
+  /// Explicit audio key chosen by the viewer; null follows the application
+  /// language and the original-track rule.
+  String? _selectedAudioTrackKey;
+
+  /// Audio key the resolver actually honoured.
+  String? _activeAudioTrackKey;
+  bool _switchingStream = false;
 
   @override
   void initState() {
@@ -361,6 +382,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       if (mediaUri == null) {
         final resolve = widget.resolver ?? _streamResolver.resolveVideo;
         final stream = await resolve(widget.video.id);
+        _adoptStreamChoices(stream);
         mediaUri = await _playbackUri(stream);
         quality = stream.kind == 'audio'
             ? l10n.audioOnlyQuality
@@ -446,6 +468,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       stream = await _resolveWithCeiling();
     }
     if (!mounted) throw StateError('Player closed');
+    _adoptStreamChoices(stream);
     final mediaUri = await _playbackUri(stream);
     final audioUri = await _proxiedAudioUri(stream);
     if (!mounted) throw StateError('Player closed');
@@ -502,6 +525,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         playlist: true,
         loopback: true,
         maxVariantBitrate: stream.hlsMaxBitrate,
+        audioTrack: _selectedAudioTrackKey,
       );
     }
     if (stream.kind == 'file') {
@@ -537,11 +561,130 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     final stream = await _streamResolver.resolveVideo(
       widget.video.id,
       maxHeight: ceiling,
-      preferMuxed: ceiling != null && ceiling <= 360,
+      preferMuxed:
+          _selectedRenditionHeight == null && ceiling != null && ceiling <= 360,
       maxBytes: budget,
+      renditionHeight: _selectedRenditionHeight,
+      audioTrackKey: _selectedAudioTrackKey,
     );
     widget.onStreamResolved?.call(stream);
     return stream;
+  }
+
+  /// Keeps the lists and the active values in step with a resolved stream.
+  ///
+  /// A requested height or key the new master does not offer is replaced by
+  /// the one that was honoured, so the buttons never claim a missing option.
+  void _adoptStreamChoices(ResolvedStream stream) {
+    _renditions = stream.renditions;
+    _audioTracks = stream.audioTracks;
+    _activeRenditionHeight = stream.activeRenditionHeight;
+    _activeAudioTrackKey = stream.activeAudioTrackKey;
+    final height = _selectedRenditionHeight;
+    if (height != null && height != _activeRenditionHeight) {
+      _selectedRenditionHeight = _activeRenditionHeight;
+    }
+    final key = _selectedAudioTrackKey;
+    if (key != null && key != _activeAudioTrackKey) {
+      _selectedAudioTrackKey = _activeAudioTrackKey;
+    }
+  }
+
+  /// Reopens the current video with the selected rendition and audio track,
+  /// at the same position and with the same pause state.
+  Future<void> _switchStream() async {
+    if (_switchingStream) return;
+    final play = _player.isPlaybackIntended;
+    final position = _playbackPosition;
+    setState(() => _switchingStream = true);
+    try {
+      final stream = await _resolveStream();
+      if (!mounted) return;
+      _adoptStreamChoices(stream);
+      final mediaUri = await _playbackUri(stream);
+      final audioUri = await _proxiedAudioUri(stream);
+      if (!mounted) return;
+      final l10n = context.l10n;
+      setState(() {
+        _quality = stream.kind == 'audio'
+            ? l10n.audioOnlyQuality
+            : stream.quality;
+        _mediaUri = mediaUri;
+        _streamKind = stream.kind;
+        _externalAudioUri = audioUri;
+        _externalAudioLanguage = stream.audioLanguage;
+        _hlsHeaders = stream.kind == 'hls'
+            ? {'User-Agent': VisionOsHls.userAgent}
+            : null;
+        _error = null;
+        _errorDetails = null;
+        _uiPosition.value = position;
+      });
+      await _player.open(
+        Media(
+          mediaUri.toString(),
+          start: position,
+          extras: _mediaExtras(),
+          httpHeaders: _hlsHeaders,
+        ),
+        play: play,
+      );
+      if (!mounted) return;
+      await _player.setRate(_rate);
+      if (!mounted) return;
+      unawaited(_applyVolumeNormalization());
+    } finally {
+      if (mounted) setState(() => _switchingStream = false);
+    }
+  }
+
+  Future<void> _chooseRendition(int? height) async {
+    if (!_ready || _switchingStream) return;
+    final previous = _selectedRenditionHeight;
+    if (height == previous) return;
+    setState(() => _selectedRenditionHeight = height);
+    try {
+      await _switchStream();
+    } on Object catch (error) {
+      if (!mounted) return;
+      setState(() => _selectedRenditionHeight = previous);
+      _toast(_friendlyError(error, context.l10n));
+    }
+  }
+
+  Future<void> _chooseAudioTrack(String key) async {
+    if (!_ready || _switchingStream) return;
+    final previous = _selectedAudioTrackKey;
+    if (key == (previous ?? _activeAudioTrackKey)) return;
+    setState(() => _selectedAudioTrackKey = key);
+    try {
+      await _switchStream();
+    } on Object catch (error) {
+      if (!mounted) return;
+      setState(() => _selectedAudioTrackKey = previous);
+      _toast(_friendlyError(error, context.l10n));
+    }
+  }
+
+  /// The two app-bar pickers, hidden for local files and while casting.
+  List<Widget> _buildStreamButtons(CastController cast) {
+    if (widget.video.isLocal || cast.isConnected) return const [];
+    return [
+      PlayerQualityButton(
+        renditions: _renditions,
+        selectedHeight: _selectedRenditionHeight,
+        busy: _switchingStream,
+        enabled: _ready,
+        onSelected: (height) => unawaited(_chooseRendition(height)),
+      ),
+      PlayerAudioButton(
+        tracks: _audioTracks,
+        activeKey: _selectedAudioTrackKey ?? _activeAudioTrackKey,
+        busy: _switchingStream,
+        enabled: _ready,
+        onSelected: (key) => unawaited(_chooseAudioTrack(key)),
+      ),
+    ];
   }
 
   /// A reopened stream landed somewhere else (usually at the end) because its
@@ -556,6 +699,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     }
     final next = _nextLowerHeight(_qualityCeiling);
     if (next != null) _qualityCeiling = next;
+    _stepDownSelectedRendition();
     debugPrintSynchronously(
       'StreamProxy: la rendition non serve questa posizione, '
       'scendo a ${_byteBudget ?? 0} byte / tetto ${_qualityCeiling ?? 'auto'}',
@@ -588,12 +732,21 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     _learnedBudget = budget;
     final next = _nextLowerHeight(_qualityCeiling);
     if (next != null) _qualityCeiling = next;
+    _stepDownSelectedRendition();
     // Synchronous so the message is not dropped while the player retries.
     debugPrintSynchronously(
       'StreamProxy: budget ${budget ~/ 1024} KiB dopo $servedBytes byte, '
       'scelgo la rendition piu grande che ci sta',
     );
     unawaited(_player.recoverNow());
+  }
+
+  /// Makes an explicit rendition follow an automatic step-down, so the button
+  /// never keeps claiming a height the player abandoned.
+  void _stepDownSelectedRendition() {
+    final selected = _selectedRenditionHeight;
+    if (selected == null) return;
+    _selectedRenditionHeight = nextLowerRenditionHeight(_renditions, selected);
   }
 
   static int? _nextLowerHeight(int? current) {
@@ -1427,6 +1580,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       ),
       actions: compact
           ? [
+              ..._buildStreamButtons(cast),
               PopupMenuButton<_PlayerAction>(
                 key: const Key('player-menu'),
                 tooltip: context.l10n.videoActions,
@@ -1538,6 +1692,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
                   icon: const Icon(Icons.bookmark_add_outlined),
                 ),
               ],
+              ..._buildStreamButtons(cast),
               PopupMenuButton<double>(
                 key: const Key('speed-button'),
                 tooltip: context.l10n.playbackSpeed,

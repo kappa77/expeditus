@@ -206,7 +206,9 @@ void main() {
   });
 
   group('verifica del seek', () {
-    ResumablePlayer build({Duration verifyAfter = const Duration(milliseconds: 50)}) {
+    ResumablePlayer build({
+      Duration verifyAfter = const Duration(milliseconds: 50),
+    }) {
       return ResumablePlayer(
         platformPlayer: decoder,
         clock: () => now,
@@ -223,28 +225,30 @@ void main() {
       );
     }
 
-    test('un seek che non avanza riapre al target invece di restare fermo',
-        () async {
-      final seeker = build();
-      addTearDown(seeker.dispose);
-      await seeker.open(Media('https://example.com/video.m3u8'));
-      await seeker.play();
-      decoder.report(const Duration(seconds: 5));
-      await _flush();
+    test(
+      'un seek che non avanza riapre al target invece di restare fermo',
+      () async {
+        final seeker = build();
+        addTearDown(seeker.dispose);
+        await seeker.open(Media('https://example.com/video.m3u8'));
+        await seeker.play();
+        decoder.report(const Duration(seconds: 5));
+        await _flush();
 
-      unawaited(seeker.seek(const Duration(minutes: 10)));
-      await _flush();
-      await Future<void>.delayed(const Duration(milliseconds: 120));
-      await _settle();
+        unawaited(seeker.seek(const Duration(minutes: 10)));
+        await _flush();
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+        await _settle();
 
-      expect(
-        seeker.recovery.value.phase,
-        isNot(StreamRecoveryPhase.failed),
-        reason: 'the first try must reopen, not give up',
-      );
-      expect(refreshed, contains(const Duration(minutes: 10)));
-      expect(errors, isEmpty);
-    });
+        expect(
+          seeker.recovery.value.phase,
+          isNot(StreamRecoveryPhase.failed),
+          reason: 'the first try must reopen, not give up',
+        );
+        expect(refreshed, contains(const Duration(minutes: 10)));
+        expect(errors, isEmpty);
+      },
+    );
 
     test('un seek che riparte non riapre il media', () async {
       final seeker = build();
@@ -263,8 +267,7 @@ void main() {
       expect(errors, isEmpty);
     });
 
-    test('la riproduzione normale dopo un seek a zero non riapre il media',
-        () async {
+    test('la riproduzione normale dopo un seek a zero non riapre il media', () async {
       final seeker = build();
       addTearDown(seeker.dispose);
       await seeker.open(Media('https://example.com/video.m3u8'));
@@ -811,5 +814,19 @@ void main() {
     expect(errors, isEmpty);
     expect(watchdogDecoder.opened, hasLength(1));
     expect(watchdogDecoder.state.playing, isTrue);
+  });
+
+  test('una riapertura in pausa non fa partire la riproduzione', () async {
+    await player.open(
+      Media(
+        'https://example.com/video.m3u8',
+        start: const Duration(seconds: 30),
+      ),
+      play: false,
+    );
+    await _flush();
+
+    expect(decoder.plays, 0);
+    expect(player.state.playing, isFalse);
   });
 }
