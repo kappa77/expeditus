@@ -89,17 +89,13 @@ void main() {
           mainAxisSize: MainAxisSize.min,
           children: [
             PlayerQualityButton(
-              renditions: const [
-                StreamRendition(height: 360, bitrate: 800000),
-              ],
+              renditions: const [StreamRendition(height: 360, bitrate: 800000)],
               selectedHeight: null,
               busy: false,
               onSelected: (_) {},
             ),
             PlayerAudioButton(
-              tracks: const [
-                StreamAudioTrack(key: 'it', label: 'Italiano'),
-              ],
+              tracks: const [StreamAudioTrack(key: 'it', label: 'Italiano')],
               activeKey: 'it',
               busy: false,
               onSelected: (_) {},

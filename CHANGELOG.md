@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Playback: the player shows the video renditions and audio tracks listed in
+  the HLS master, with two buttons next to the speed control. Picking a height
+  or an audio track republishes the master reduced to that choice and reopens
+  the video at the current position; `Auto` keeps the measured-bandwidth,
+  360p-capped choice. The selection is per video and is not persisted; local
+  files and casts have no buttons. Only H.264 renditions are listed, because
+  VP9/AV1 over HLS is fragmented MP4 with `EXT-X-MAP` and the local segment
+  server does not serve it reliably.
+
 ## 2.7.6
 
 ### Changed

@@ -146,10 +146,26 @@ makes YouTube mark the original audio track as default rather than the English
 auto-dub. The HLS master can list several languages per audio group: the
 published master keeps a single rendition, chosen by application language,
 then by the original marker (`acont=original` in the rendition URI or
-`YT-EXT-XTAGS`), then the variant's first. Keeping the whole group left the
-English dub as default. The visionOS HLS client sends the same language in `hl`/`gl` and in
+`YT-EXT-XTAGS`, or `original` in the rendition name), then the variant's first.
+Keeping the whole group left the English dub as default. The visionOS HLS
+client sends the same language in `hl`/`gl` and in
 `Accept-Language` for the watch page and the playlists; it falls back to the
 application default (`it`) when the caller names none, never to English. Muxed and HLS streams remain the first choice for compatibility.
+
+`ResolvedStream` reports the master's selectable lists (`renditions`,
+`audioTracks`) and the active values (`activeRenditionHeight`,
+`activeAudioTrackKey`), so the player shows what the video offers in two
+app-bar buttons. Picking a height resolves again with `renditionHeight`: the
+bandwidth probe is skipped, the height may exceed the automatic 360p ceiling,
+and a height the new master lacks lands on the closest lower rendition (the
+button follows the honoured value, never the missing one). Picking an audio
+track passes its key to `MediaServer.publishRemote(audioTrack:)`; the key is
+stored on the publication, the variant's `AUDIO` group is pointed at the
+chosen rendition, and the key wins over the server's application language.
+The choice lives with `PlayerPage` for the current video only: it is not
+written to the database, and a new video starts from `Auto` and the
+application language. The two buttons are hidden for local files, while
+casting, and when fewer than two options exist.
 
 When YouTube offers no muxed or HLS stream at all, Expeditus combines a
 video-only rendition with the original audio track (selected by
@@ -185,7 +201,8 @@ opens every variant's playlist first (a measured 2.8 MiB before the first
 segment on a ten minute video), so a phone spent its start on a 4K rendition it
 could not sustain. The master is now reduced before the player sees it: only
 the chosen rendition stays, and the audio group is reduced to the single
-rendition matching the application language (an orphaned group or a second
+rendition matching the selected audio key, or the application language when
+none was chosen (an orphaned group or a second
 language makes libmpv discard the whole stream). Windows ships libmpv 0.36,
 which has no HLS variant selection and plays the largest picture in the master,
 so a second rendition would override the bandwidth choice. H.264 is preferred
