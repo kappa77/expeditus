@@ -155,17 +155,24 @@ application default (`it`) when the caller names none, never to English. Muxed a
 `ResolvedStream` reports the master's selectable lists (`renditions`,
 `audioTracks`) and the active values (`activeRenditionHeight`,
 `activeAudioTrackKey`), so the player shows what the video offers in two
-app-bar buttons. Picking a height resolves again with `renditionHeight`: the
-bandwidth probe is skipped, the height may exceed the automatic 360p ceiling,
-and a height the new master lacks lands on the closest lower rendition (the
-button follows the honoured value, never the missing one). Picking an audio
-track passes its key to `MediaServer.publishRemote(audioTrack:)`; the key is
-stored on the publication, the variant's `AUDIO` group is pointed at the
-chosen rendition, and the key wins over the server's application language.
-The choice lives with `PlayerPage` for the current video only: it is not
-written to the database, and a new video starts from `Auto` and the
-application language. The two buttons are hidden for local files, while
-casting, and when fewer than two options exist.
+app-bar buttons. The selectable HLS renditions are H.264 only: VP9/AV1 over
+HLS are fragmented MP4 with an `EXT-X-MAP` init segment the segment server does
+not serve reliably. A master with no H.264 exposes no rendition choice, while
+the automatic measured fallback still plays the variants it has; the
+progressive fallback keeps listing every codec it can play. Picking a height
+resolves again with `renditionHeight`: the bandwidth probe is skipped, the
+height may exceed the automatic 360p ceiling, and a height the new master
+lacks lands on the closest lower rendition (the button follows the honoured
+value, never the missing one). Picking an audio track passes its key to
+`MediaServer.publishRemote(audioTrack:)`; the key is stored on the
+publication, the variant's `AUDIO` group is pointed at the chosen rendition,
+and the key wins over the server's application language. A Retry resolves with
+the same explicit choices. The choice lives with `PlayerPage` for the current
+video only: it is not written to the database, and a new video starts from
+`Auto` and the application language. A switch adopts the new stream state only
+after its media opened; a failed switch restores the preceding selection. The
+two buttons are hidden for local files, while casting, and when fewer than two
+options exist.
 
 When YouTube offers no muxed or HLS stream at all, Expeditus combines a
 video-only rendition with the original audio track (selected by

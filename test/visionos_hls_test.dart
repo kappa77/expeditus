@@ -11,13 +11,17 @@ const _master =
     '#EXTM3U\n'
     '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="140",NAME="Italiano",'
     'DEFAULT=YES,AUTOSELECT=YES\n'
-    '#EXT-X-STREAM-INF:BANDWIDTH=395075,RESOLUTION=426x240,AUDIO="140"\n'
+    '#EXT-X-STREAM-INF:BANDWIDTH=395075,RESOLUTION=426x240,'
+    'CODECS="avc1.4D401E,mp4a.40.2",AUDIO="140"\n'
     'v240.m3u8\n'
-    '#EXT-X-STREAM-INF:BANDWIDTH=818057,RESOLUTION=640x360,AUDIO="140"\n'
+    '#EXT-X-STREAM-INF:BANDWIDTH=818057,RESOLUTION=640x360,'
+    'CODECS="avc1.4D401E,mp4a.40.2",AUDIO="140"\n'
     'v360.m3u8\n'
-    '#EXT-X-STREAM-INF:BANDWIDTH=3801024,RESOLUTION=1280x720,AUDIO="140"\n'
+    '#EXT-X-STREAM-INF:BANDWIDTH=3801024,RESOLUTION=1280x720,'
+    'CODECS="avc1.4D401E,mp4a.40.2",AUDIO="140"\n'
     'v720.m3u8\n'
-    '#EXT-X-STREAM-INF:BANDWIDTH=7206106,RESOLUTION=1920x1080,AUDIO="140"\n'
+    '#EXT-X-STREAM-INF:BANDWIDTH=7206106,RESOLUTION=1920x1080,'
+    'CODECS="avc1.4D401E,mp4a.40.2",AUDIO="140"\n'
     'v1080.m3u8\n';
 
 /// A variant playlist padded to roughly 100 KiB, the size of the real ones.
@@ -151,6 +155,7 @@ void main() {
     final stream = await hls.resolve('video', maxHeight: 360);
 
     expect(stream!.hlsMaxBitrate, 805244);
+    expect(stream.renditions.map((r) => r.height), [360]);
     expect(network.requested, contains('/v360avc.m3u8'));
     expect(network.requested, isNot(contains('/v360vp9.m3u8')));
   });
@@ -334,6 +339,74 @@ void main() {
 
     expect(stream!.activeRenditionHeight, 360);
     expect(stream.quality, '360p · HLS');
+  });
+
+  test('elenca solo le altezze H.264, mai VP9 o AV1', () async {
+    final network = _FakeNetwork(
+      masterDelay: const Duration(milliseconds: 30),
+      playlistDelay: const Duration(milliseconds: 30),
+      master:
+          '#EXTM3U\n'
+          '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="140",NAME="Italiano"\n'
+          '#EXT-X-STREAM-INF:BANDWIDTH=805244,RESOLUTION=640x360,'
+          'CODECS="avc1.4D401E,mp4a.40.2",AUDIO="140"\n'
+          'v360avc.m3u8\n'
+          '#EXT-X-STREAM-INF:BANDWIDTH=924735,RESOLUTION=1280x720,'
+          'CODECS="vp09.00.21.08,mp4a.40.2",AUDIO="140"\n'
+          'v720vp9.m3u8\n'
+          '#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1920x1080,'
+          'CODECS="av01.0.08M.08,mp4a.40.2",AUDIO="140"\n'
+          'v1080av1.m3u8\n',
+    );
+    final hls = VisionOsHls(
+      client: network.client(),
+      clock: () => network.now,
+      speedCache: NetworkSpeedCache(),
+    );
+    addTearDown(hls.close);
+
+    final stream = await hls.resolve('video');
+
+    // 720p VP9 and 1080p AV1 are fragmented MP4 over HLS, which the local
+    // segment server does not serve reliably: they are not selectable.
+    expect(stream!.renditions.map((r) => r.height), [360]);
+    expect(stream.quality, '360p · HLS');
+  });
+
+  test('senza H.264 non elenca rendition e resta sull’automatico', () async {
+    final network = _FakeNetwork(
+      masterDelay: const Duration(milliseconds: 30),
+      playlistDelay: const Duration(milliseconds: 30),
+      master:
+          '#EXTM3U\n'
+          '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="140",NAME="Italiano",'
+          'DEFAULT=YES,AUTOSELECT=YES\n'
+          '#EXT-X-STREAM-INF:BANDWIDTH=818057,RESOLUTION=640x360,'
+          'CODECS="vp09.00.21.08,mp4a.40.2",AUDIO="140"\n'
+          'v360vp9.m3u8\n'
+          '#EXT-X-STREAM-INF:BANDWIDTH=3801024,RESOLUTION=1280x720,'
+          'CODECS="vp09.00.21.08,mp4a.40.2",AUDIO="140"\n'
+          'v720vp9.m3u8\n',
+    );
+    final hls = VisionOsHls(
+      client: network.client(),
+      clock: () => network.now,
+      speedCache: NetworkSpeedCache(),
+    );
+    addTearDown(hls.close);
+
+    final stream = await hls.resolve(
+      'video',
+      maxHeight: 360,
+      renditionHeight: 720,
+    );
+
+    // No selectable H.264: no menu entries. The explicit height is ignored
+    // and the previous automatic, measurement-based fallback still plays.
+    expect(stream!.renditions, isEmpty);
+    expect(stream.quality, '360p · HLS');
+    expect(stream.activeRenditionHeight, 360);
+    expect(stream.hlsMaxBitrate, 818057);
   });
 
   test('elenca le tracce audio e sceglie quella richiesta', () async {

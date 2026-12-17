@@ -16,3 +16,30 @@ int? nextLowerRenditionHeight(
   }
   return lower;
 }
+
+/// The explicit choices a newly resolved stream leaves in force.
+class AdoptedStreamChoices {
+  const AdoptedStreamChoices({this.renditionHeight, this.audioTrackKey});
+
+  final int? renditionHeight;
+  final String? audioTrackKey;
+}
+
+/// Keeps an explicit height or audio key only when the resolved stream honours
+/// it; otherwise the choice follows the active value (or is cleared when the
+/// stream offers none). `null` input stays `null`, so `Auto` remains `Auto`.
+AdoptedStreamChoices adoptStreamChoices(
+  ResolvedStream stream, {
+  int? selectedHeight,
+  String? selectedAudioKey,
+}) {
+  final height =
+      selectedHeight != null && selectedHeight != stream.activeRenditionHeight
+      ? stream.activeRenditionHeight
+      : selectedHeight;
+  final key =
+      selectedAudioKey != null && selectedAudioKey != stream.activeAudioTrackKey
+      ? stream.activeAudioTrackKey
+      : selectedAudioKey;
+  return AdoptedStreamChoices(renditionHeight: height, audioTrackKey: key);
+}

@@ -558,4 +558,20 @@ void main() {
     expect(stream.kind, 'video');
     expect(stream.activeRenditionHeight, 480);
   });
+
+  test('le rendition progressive senza H.264 restano elencate', () {
+    final stream = StreamResolver.selectStream(
+      StreamManifest([
+        _videoOnly(720, codec: 'vp09.00.21.08'),
+        _videoOnly(1080, codec: 'av01.0.08M.08'),
+        _audio('it.4', 'Italian original', isDefault: true),
+      ]),
+    );
+
+    // The H.264-only rule is an HLS/segment-server constraint: the progressive
+    // fallback keeps listing what it can actually play.
+    expect(stream.renditions.map((r) => r.height), [720, 1080]);
+    expect(stream.quality, '1080p · video+audio');
+    expect(stream.activeRenditionHeight, 1080);
+  });
 }

@@ -70,9 +70,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   /// stream that fits replaces one that cannot be served to the end.
   int? _qualityCeiling;
 
-  /// Headers for the media currently open, needed by HLS segments.
-  Map<String, String>? _hlsHeaders;
-
   /// Serves HLS through loopback so the player never talks to googlevideo:
   /// the local server fetches the playlists and the segments itself.
   MediaServer? _hlsServer;
@@ -142,9 +139,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
 
   /// Explicit height chosen by the viewer; null is the automatic choice.
   int? _selectedRenditionHeight;
-
-  /// Height the resolver actually honoured, including the automatic pick.
-  int? _activeRenditionHeight;
 
   /// Explicit audio key chosen by the viewer; null follows the application
   /// language and the original-track rule.
@@ -361,6 +355,9 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       String? quality;
       String? kind;
       String? localPathUsed;
+      ResolvedStream? resolvedStream;
+      Uri? externalAudioUri;
+      String? externalAudioLanguage;
 
       final localPath = widget.video.localPath;
       if (localPath != null) {
@@ -380,28 +377,21 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       }
 
       if (mediaUri == null) {
-        final resolve = widget.resolver ?? _streamResolver.resolveVideo;
-        final stream = await resolve(widget.video.id);
-        _adoptStreamChoices(stream);
+        final stream = await _resolveForOpen();
+        resolvedStream = stream;
         mediaUri = await _playbackUri(stream);
         quality = stream.kind == 'audio'
             ? l10n.audioOnlyQuality
             : stream.quality;
         kind = stream.kind;
-        _externalAudioUri = await _proxiedAudioUri(stream);
-        _externalAudioLanguage = stream.audioLanguage;
+        externalAudioUri = await _proxiedAudioUri(stream);
+        externalAudioLanguage = stream.audioLanguage;
       }
 
       if (!mounted) return;
-      _quality = quality;
-      _hlsHeaders = kind == 'hls'
+      final headers = kind == 'hls'
           ? {'User-Agent': VisionOsHls.userAgent}
           : null;
-      _mediaUri = mediaUri;
-      _streamKind = kind;
-      _localPath = localPathUsed;
-      _error = null;
-      _errorDetails = null;
       // Apply the resume point while the media loads instead of seeking after
       // playback starts. This avoids the initial jump and the extra delay.
       final startAt = _resumeStart(resumeAt);
@@ -413,12 +403,23 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         Media(
           mediaUri.toString(),
           start: startAt,
-          extras: _mediaExtras(),
-          httpHeaders: _hlsHeaders,
+          extras: _mediaExtrasFor(externalAudioUri, externalAudioLanguage),
+          httpHeaders: headers,
         ),
         play: true,
       );
       if (!mounted) return;
+      // The media opened: only now does the resolved stream become page
+      // state, so a failed open leaves the previous choices intact.
+      if (resolvedStream != null) _adoptStreamChoices(resolvedStream);
+      _quality = quality;
+      _mediaUri = mediaUri;
+      _streamKind = kind;
+      _localPath = localPathUsed;
+      _externalAudioUri = externalAudioUri;
+      _externalAudioLanguage = externalAudioLanguage;
+      _error = null;
+      _errorDetails = null;
       await _player.setRate(_rate);
       if (!mounted) return;
       if (startAt != null) {
@@ -478,9 +479,6 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       _quality = stream.kind == 'audio'
           ? context.l10n.audioOnlyQuality
           : stream.quality;
-      _hlsHeaders = stream.kind == 'hls'
-          ? {'User-Agent': VisionOsHls.userAgent}
-          : null;
       _externalAudioUri = audioUri;
       _externalAudioLanguage = stream.audioLanguage;
       _error = null;
@@ -525,7 +523,7 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         playlist: true,
         loopback: true,
         maxVariantBitrate: stream.hlsMaxBitrate,
-        audioTrack: _selectedAudioTrackKey,
+        audioTrack: stream.activeAudioTrackKey ?? _selectedAudioTrackKey,
       );
     }
     if (stream.kind == 'file') {
@@ -546,6 +544,20 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
       audio,
       contentType: mimeTypeForStreamKind('audio'),
       refresh: _freshAudioUrl,
+    );
+  }
+
+  /// Resolves the first open and every Retry with the explicit choices kept
+  /// by the page. It deliberately keeps the first-open defaults (the resolver
+  /// applies its own 360p cap and muxed preference) instead of going through
+  /// the recovery path.
+  Future<ResolvedStream> _resolveForOpen() {
+    final resolve = widget.resolver;
+    if (resolve != null) return resolve(widget.video.id);
+    return _streamResolver.resolveVideo(
+      widget.video.id,
+      renditionHeight: _selectedRenditionHeight,
+      audioTrackKey: _selectedAudioTrackKey,
     );
   }
 
@@ -578,16 +590,14 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   void _adoptStreamChoices(ResolvedStream stream) {
     _renditions = stream.renditions;
     _audioTracks = stream.audioTracks;
-    _activeRenditionHeight = stream.activeRenditionHeight;
     _activeAudioTrackKey = stream.activeAudioTrackKey;
-    final height = _selectedRenditionHeight;
-    if (height != null && height != _activeRenditionHeight) {
-      _selectedRenditionHeight = _activeRenditionHeight;
-    }
-    final key = _selectedAudioTrackKey;
-    if (key != null && key != _activeAudioTrackKey) {
-      _selectedAudioTrackKey = _activeAudioTrackKey;
-    }
+    final adopted = adoptStreamChoices(
+      stream,
+      selectedHeight: _selectedRenditionHeight,
+      selectedAudioKey: _selectedAudioTrackKey,
+    );
+    _selectedRenditionHeight = adopted.renditionHeight;
+    _selectedAudioTrackKey = adopted.audioTrackKey;
   }
 
   /// Reopens the current video with the selected rendition and audio track,
@@ -600,10 +610,25 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
     try {
       final stream = await _resolveStream();
       if (!mounted) return;
-      _adoptStreamChoices(stream);
       final mediaUri = await _playbackUri(stream);
       final audioUri = await _proxiedAudioUri(stream);
       if (!mounted) return;
+      final headers = stream.kind == 'hls'
+          ? {'User-Agent': VisionOsHls.userAgent}
+          : null;
+      await _player.open(
+        Media(
+          mediaUri.toString(),
+          start: position,
+          extras: _mediaExtrasFor(audioUri, stream.audioLanguage),
+          httpHeaders: headers,
+        ),
+        play: play,
+      );
+      if (!mounted) return;
+      // The reopen succeeded: only now does the new stream become page state.
+      // A failure before this point leaves the previous choices and media.
+      _adoptStreamChoices(stream);
       final l10n = context.l10n;
       setState(() {
         _quality = stream.kind == 'audio'
@@ -613,24 +638,15 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
         _streamKind = stream.kind;
         _externalAudioUri = audioUri;
         _externalAudioLanguage = stream.audioLanguage;
-        _hlsHeaders = stream.kind == 'hls'
-            ? {'User-Agent': VisionOsHls.userAgent}
-            : null;
         _error = null;
         _errorDetails = null;
         _uiPosition.value = position;
       });
-      await _player.open(
-        Media(
-          mediaUri.toString(),
-          start: position,
-          extras: _mediaExtras(),
-          httpHeaders: _hlsHeaders,
-        ),
-        play: play,
-      );
-      if (!mounted) return;
-      await _player.setRate(_rate);
+      try {
+        await _player.setRate(_rate);
+      } on Object {
+        // The media is open; a rate failure must not undo the switch.
+      }
       if (!mounted) return;
       unawaited(_applyVolumeNormalization());
     } finally {
@@ -778,11 +794,14 @@ class _PlayerPageState extends State<PlayerPage> with WidgetsBindingObserver {
   }
 
   Map<String, dynamic>? _mediaExtras() {
-    final audio = _externalAudioUri;
+    return _mediaExtrasFor(_externalAudioUri, _externalAudioLanguage);
+  }
+
+  Map<String, dynamic>? _mediaExtrasFor(Uri? audio, String? language) {
     if (audio == null) return null;
     return {
       externalAudioUrlExtra: audio.toString(),
-      externalAudioLanguageExtra: _externalAudioLanguage,
+      externalAudioLanguageExtra: language,
     };
   }
 

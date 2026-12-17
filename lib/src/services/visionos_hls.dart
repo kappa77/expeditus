@@ -173,9 +173,12 @@ class VisionOsHls {
       if (variants.isEmpty) return const _Selection.notMaster();
       final renditions = _renditions(variants);
       final audioRenditions = parseHlsAudio(lines);
+      final hasSelectableAvc = variants.any(
+        (variant) => variant.codecRank == _codecRankAvc1,
+      );
 
       final _Variant chosen;
-      if (renditionHeight != null) {
+      if (renditionHeight != null && hasSelectableAvc) {
         // The user picked a height: no probe, no ceiling.
         chosen = _chooseAtHeight(variants, renditionHeight);
       } else {
@@ -228,15 +231,15 @@ class VisionOsHls {
     }
   }
 
-  /// One menu entry per height: H.264 renditions when the master has any,
-  /// otherwise every codec, highest bitrate at that height.
+  /// One menu entry per height, H.264 only: VP9/AV1 over HLS are fragmented
+  /// MP4 with an `EXT-X-MAP` init segment that the local segment server does
+  /// not serve reliably, so they are never selectable. A master with no H.264
+  /// has no selectable rendition; the automatic path still falls back to the
+  /// variants it has.
   static List<StreamRendition> _renditions(List<_Variant> variants) {
-    final avc = variants
-        .where((variant) => variant.codecRank == _codecRankAvc1)
-        .toList();
-    final pool = avc.isNotEmpty ? avc : variants;
     final byHeight = <int, int>{};
-    for (final variant in pool) {
+    for (final variant in variants) {
+      if (variant.codecRank != _codecRankAvc1) continue;
       if (variant.height <= 0) continue;
       final previous = byHeight[variant.height];
       if (previous == null || variant.bandwidth > previous) {
@@ -271,14 +274,14 @@ class VisionOsHls {
   }
 
   /// The H.264 variant at [height]; when the master has no rendition at that
-  /// exact height, the closest lower one, else the lowest available.
+  /// exact height, the closest lower one, else the lowest available. Only
+  /// called when the master has at least one H.264 variant.
   static _Variant _chooseAtHeight(List<_Variant> variants, int height) {
     final avc = variants
         .where((variant) => variant.codecRank == _codecRankAvc1)
         .toList();
-    final pool = avc.isNotEmpty ? avc : variants;
-    final sized = pool.where((variant) => variant.height > 0).toList();
-    if (sized.isEmpty) return _choose(pool);
+    final sized = avc.where((variant) => variant.height > 0).toList();
+    if (sized.isEmpty) return _choose(avc.isEmpty ? variants : avc);
     final heights = sized.map((variant) => variant.height).toSet().toList()
       ..sort();
     final int target;
