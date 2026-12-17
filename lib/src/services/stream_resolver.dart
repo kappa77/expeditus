@@ -12,6 +12,39 @@ import 'youtube_http_client.dart';
 const externalAudioUrlExtra = 'expeditus.externalAudioUrl';
 const externalAudioLanguageExtra = 'expeditus.externalAudioLanguage';
 
+/// A selectable video rendition: one height, the highest bitrate offered at
+/// it.
+class StreamRendition {
+  const StreamRendition({required this.height, required this.bitrate});
+
+  final int height;
+  final int bitrate;
+}
+
+/// A selectable audio rendition of the current stream.
+class StreamAudioTrack {
+  const StreamAudioTrack({
+    required this.key,
+    required this.label,
+    this.language,
+    this.original = false,
+  });
+
+  /// Stable identity the player sends back to the resolver and the server:
+  /// the language when present, otherwise the display name.
+  final String key;
+  final String label;
+  final String? language;
+  final bool original;
+
+  /// Short code for a compact button, e.g. `IT` for `it-IT`.
+  String get shortLabel {
+    final code = language?.trim().toLowerCase().replaceAll('_', '-');
+    final primary = code == null || code.isEmpty ? null : code.split('-').first;
+    return primary == null || primary.isEmpty ? label : primary.toUpperCase();
+  }
+}
+
 class ResolvedStream {
   const ResolvedStream({
     required this.url,
@@ -20,6 +53,10 @@ class ResolvedStream {
     this.audioUrl,
     this.audioLanguage,
     this.hlsMaxBitrate,
+    this.renditions = const [],
+    this.audioTracks = const [],
+    this.activeRenditionHeight,
+    this.activeAudioTrackKey,
   });
 
   final Uri url;
@@ -37,6 +74,20 @@ class ResolvedStream {
   /// rendition (and the one below it), so the player neither starts at the top
   /// quality nor downloads every rendition playlist.
   final int? hlsMaxBitrate;
+
+  /// Selectable video renditions, ascending by height. Empty when the stream
+  /// offers no choice (local files, muxed progressive streams).
+  final List<StreamRendition> renditions;
+
+  /// Selectable audio renditions. Empty when the stream carries a single
+  /// muxed audio track.
+  final List<StreamAudioTrack> audioTracks;
+
+  /// Height actually chosen, including the automatic pick.
+  final int? activeRenditionHeight;
+
+  /// Audio rendition actually chosen by the selection rules.
+  final String? activeAudioTrackKey;
 
   String get mimeType => mimeTypeForStreamKind(kind);
 }
@@ -119,7 +170,6 @@ class StreamResolver {
     this.visionOs,
   }) : _requestFactory = requestFactory ?? _YoutubeManifestRequest.new,
        _android = android ?? Platform.isAndroid;
-
 
   final StreamManifestRequest Function() _requestFactory;
   final bool _android;
@@ -511,29 +561,32 @@ class StreamResolver {
     int? maxHeight,
   ) {
     bool heightOk(int height) => maxHeight == null || height <= maxHeight;
-    final muxed = manifest.muxed
-        .where((s) => s.size.totalBytes <= maxBytes && heightOk(s.videoResolution.height))
-        .toList()
-      ..sort((a, b) => b.size.totalBytes.compareTo(a.size.totalBytes));
+    final muxed =
+        manifest.muxed
+            .where(
+              (s) =>
+                  s.size.totalBytes <= maxBytes &&
+                  heightOk(s.videoResolution.height),
+            )
+            .toList()
+          ..sort((a, b) => b.size.totalBytes.compareTo(a.size.totalBytes));
     if (muxed.isNotEmpty) {
       final s = muxed.first;
-      return _BudgetChoice(
-        url: s.url,
-        quality: s.qualityLabel,
-        kind: 'muxed',
-      );
+      return _BudgetChoice(url: s.url, quality: s.qualityLabel, kind: 'muxed');
     }
-    final video = manifest.videoOnly
-        .where((s) => s.size.totalBytes <= maxBytes && heightOk(s.videoResolution.height))
-        .toList()
-      ..sort((a, b) => b.size.totalBytes.compareTo(a.size.totalBytes));
+    final video =
+        manifest.videoOnly
+            .where(
+              (s) =>
+                  s.size.totalBytes <= maxBytes &&
+                  heightOk(s.videoResolution.height),
+            )
+            .toList()
+          ..sort((a, b) => b.size.totalBytes.compareTo(a.size.totalBytes));
     if (video.isEmpty) return null;
     final audio = manifest.audioOnly.isEmpty
         ? null
-        : _selectAudio(
-            manifest.audioOnly,
-            preferredLanguage: null,
-          );
+        : _selectAudio(manifest.audioOnly, preferredLanguage: null);
     final chosen = video.first;
     return _BudgetChoice(
       url: chosen.url,

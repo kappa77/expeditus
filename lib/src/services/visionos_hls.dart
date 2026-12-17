@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import 'hls_audio.dart';
 import 'stream_resolver.dart';
 
 /// Remembers how fast the network measured a moment ago.
@@ -106,11 +107,16 @@ class VisionOsHls {
   /// offer one (age gates, premieres, unavailable videos).
   ///
   /// [maxHeight] caps the rendition height; the bandwidth measurement decides
-  /// which rendition below that cap fits the connection.
+  /// which rendition below that cap fits the connection. An explicit
+  /// [renditionHeight] skips the measurement and may exceed [maxHeight],
+  /// because the user asked for it. [audioTrackKey] wins over [languageCode]
+  /// when the audio rendition is chosen.
   Future<ResolvedStream?> resolve(
     String videoId, {
     String? languageCode,
     int? maxHeight,
+    int? renditionHeight,
+    String? audioTrackKey,
   }) async {
     if (_closed) throw StateError('VisionOsHls is closed');
     final language = _language(languageCode);
@@ -128,12 +134,18 @@ class VisionOsHls {
       uri,
       language: language,
       maxHeight: maxHeight,
+      renditionHeight: renditionHeight,
+      audioTrackKey: audioTrackKey,
     );
     return ResolvedStream(
       url: uri,
       quality: variant.quality,
       kind: 'hls',
       hlsMaxBitrate: variant.bitsPerSecond,
+      renditions: variant.renditions,
+      audioTracks: variant.audioTracks,
+      activeRenditionHeight: variant.activeRenditionHeight,
+      activeAudioTrackKey: variant.activeAudioTrackKey,
     );
   }
 
@@ -146,46 +158,139 @@ class VisionOsHls {
     Uri masterUri, {
     required String language,
     int? maxHeight,
+    int? renditionHeight,
+    String? audioTrackKey,
   }) async {
     try {
       final master = await _client
           .get(masterUri, headers: _headers(language))
           .timeout(timeout);
       if (master.statusCode != 200) return const _Selection.unmeasured();
-      final variants = _parseVariants(master.bodyBytes, masterUri);
+      final lines = const LineSplitter().convert(
+        utf8.decode(master.bodyBytes, allowMalformed: true),
+      );
+      final variants = _parseVariants(lines, masterUri);
       if (variants.isEmpty) return const _Selection.notMaster();
-      final allowed = maxHeight == null
-          ? variants
-          : variants
-                .where(
-                  (variant) =>
-                      variant.height <= 0 || variant.height <= maxHeight,
-                )
-                .toList();
-      final candidates = allowed.isEmpty ? variants : allowed;
-      final bitsPerSecond = await _measure(
-        candidates,
-        master.bodyBytes.length,
-        language,
+      final renditions = _renditions(variants);
+      final audioRenditions = parseHlsAudio(lines);
+
+      final _Variant chosen;
+      if (renditionHeight != null) {
+        // The user picked a height: no probe, no ceiling.
+        chosen = _chooseAtHeight(variants, renditionHeight);
+      } else {
+        final allowed = maxHeight == null
+            ? variants
+            : variants
+                  .where(
+                    (variant) =>
+                        variant.height <= 0 || variant.height <= maxHeight,
+                  )
+                  .toList();
+        final candidates = allowed.isEmpty ? variants : allowed;
+        final bitsPerSecond = await _measure(
+          candidates,
+          master.bodyBytes.length,
+          language,
+        );
+        final budget = ((bitsPerSecond * _bandwidthMargin).round()).clamp(
+          _minBitsPerSecond,
+          1 << 40,
+        );
+        final fitting = candidates
+            .where((variant) => variant.bandwidth <= budget)
+            .toList();
+        chosen = _choose(fitting.isNotEmpty ? fitting : candidates);
+      }
+
+      final audio = chooseHlsAudio(
+        audioRenditions,
+        variantGroup: chosen.audioGroup,
+        trackKey: audioTrackKey,
+        language: language,
       );
-      final budget = ((bitsPerSecond * _bandwidthMargin).round()).clamp(
-        _minBitsPerSecond,
-        1 << 40,
-      );
-      final fitting = candidates
-          .where((variant) => variant.bandwidth <= budget)
-          .toList();
-      final chosen = _choose(fitting.isNotEmpty ? fitting : candidates);
+      final activeAudioKey = audio?.key;
 
       return _Selection(
         bitsPerSecond: chosen.bandwidth,
         quality: chosen.height > 0 ? '${chosen.height}p · HLS' : 'HLS',
+        renditions: renditions,
+        audioTracks: _audioTracks(audioRenditions),
+        activeRenditionHeight: chosen.height > 0 ? chosen.height : null,
+        activeAudioTrackKey: activeAudioKey == null || activeAudioKey.isEmpty
+            ? null
+            : activeAudioKey,
       );
     } on Object {
       // The master may be unavailable or unreadable; the player can still try
       // it. Cap it anyway so it does not start at the top.
       return const _Selection.unmeasured();
     }
+  }
+
+  /// One menu entry per height: H.264 renditions when the master has any,
+  /// otherwise every codec, highest bitrate at that height.
+  static List<StreamRendition> _renditions(List<_Variant> variants) {
+    final avc = variants
+        .where((variant) => variant.codecRank == _codecRankAvc1)
+        .toList();
+    final pool = avc.isNotEmpty ? avc : variants;
+    final byHeight = <int, int>{};
+    for (final variant in pool) {
+      if (variant.height <= 0) continue;
+      final previous = byHeight[variant.height];
+      if (previous == null || variant.bandwidth > previous) {
+        byHeight[variant.height] = variant.bandwidth;
+      }
+    }
+    final heights = byHeight.keys.toList()..sort();
+    return [
+      for (final height in heights)
+        StreamRendition(height: height, bitrate: byHeight[height]!),
+    ];
+  }
+
+  /// Audio tracks deduplicated by key: the same language can appear in more
+  /// than one audio group and is still one choice.
+  static List<StreamAudioTrack> _audioTracks(List<HlsAudioRendition> audio) {
+    final seen = <String>{};
+    final tracks = <StreamAudioTrack>[];
+    for (final rendition in audio) {
+      final key = rendition.key;
+      if (key.isEmpty || !seen.add(key)) continue;
+      tracks.add(
+        StreamAudioTrack(
+          key: key,
+          label: rendition.label,
+          language: rendition.language,
+          original: rendition.original,
+        ),
+      );
+    }
+    return tracks;
+  }
+
+  /// The H.264 variant at [height]; when the master has no rendition at that
+  /// exact height, the closest lower one, else the lowest available.
+  static _Variant _chooseAtHeight(List<_Variant> variants, int height) {
+    final avc = variants
+        .where((variant) => variant.codecRank == _codecRankAvc1)
+        .toList();
+    final pool = avc.isNotEmpty ? avc : variants;
+    final sized = pool.where((variant) => variant.height > 0).toList();
+    if (sized.isEmpty) return _choose(pool);
+    final heights = sized.map((variant) => variant.height).toSet().toList()
+      ..sort();
+    final int target;
+    if (heights.contains(height)) {
+      target = height;
+    } else {
+      final below = heights.where((value) => value < height);
+      target = below.isNotEmpty ? below.last : heights.first;
+    }
+    return sized
+        .where((variant) => variant.height == target)
+        .reduce((a, b) => b.bandwidth > a.bandwidth ? b : a);
   }
 
   /// Bytes read from a playlist to estimate the throughput. A long video's
@@ -255,10 +360,7 @@ class VisionOsHls {
         .reduce((a, b) => b.bandwidth > a.bandwidth ? b : a);
   }
 
-  List<_Variant> _parseVariants(List<int> bytes, Uri base) {
-    final lines = const LineSplitter().convert(
-      utf8.decode(bytes, allowMalformed: true),
-    );
+  List<_Variant> _parseVariants(List<String> lines, Uri base) {
     final variants = <_Variant>[];
     for (var index = 0; index < lines.length; index++) {
       final line = lines[index].trim();
@@ -293,6 +395,7 @@ class VisionOsHls {
           height: height,
           codecRank: rank,
           uri: base.resolveUri(uri),
+          audioGroup: RegExp(r'AUDIO="([^"]*)"').firstMatch(line)?.group(1),
         ),
       );
     }
@@ -424,28 +527,51 @@ class _Variant {
     required this.height,
     required this.uri,
     this.codecRank = 0,
+    this.audioGroup,
   });
 
   final int bandwidth;
   final int height;
   final int codecRank;
   final Uri uri;
+  final String? audioGroup;
 }
 
 class _Selection {
-  const _Selection({required this.bitsPerSecond, required this.quality});
+  const _Selection({
+    required this.bitsPerSecond,
+    required this.quality,
+    this.renditions = const [],
+    this.audioTracks = const [],
+    this.activeRenditionHeight,
+    this.activeAudioTrackKey,
+  });
 
   /// The master playlist is unreadable: cap it anyway, so the player does not
   /// fall back to picking its top variant.
   const _Selection.unmeasured()
     : bitsPerSecond = VisionOsHls.fallbackBitsPerSecond,
-      quality = 'HLS';
+      quality = 'HLS',
+      renditions = const [],
+      audioTracks = const [],
+      activeRenditionHeight = null,
+      activeAudioTrackKey = null;
 
   /// The manifest is not a master playlist; nothing to select or filter.
-  const _Selection.notMaster() : bitsPerSecond = null, quality = 'HLS';
+  const _Selection.notMaster()
+    : bitsPerSecond = null,
+      quality = 'HLS',
+      renditions = const [],
+      audioTracks = const [],
+      activeRenditionHeight = null,
+      activeAudioTrackKey = null;
 
   final int? bitsPerSecond;
   final String quality;
+  final List<StreamRendition> renditions;
+  final List<StreamAudioTrack> audioTracks;
+  final int? activeRenditionHeight;
+  final String? activeAudioTrackKey;
 }
 
 class _PageConfig {

@@ -83,26 +83,28 @@ class _FakeNetwork {
 }
 
 void main() {
-  test('senza lingua usa quella predefinita dell\'app, non l\'inglese', () async {
-    final network = _FakeNetwork(
-      masterDelay: const Duration(milliseconds: 30),
-      playlistDelay: const Duration(milliseconds: 30),
-    );
-    final hls = VisionOsHls(
-      client: network.client(),
-      clock: () => network.now,
-      speedCache: NetworkSpeedCache(),
-    );
-    addTearDown(hls.close);
+  test(
+    'senza lingua usa quella predefinita dell\'app, non l\'inglese',
+    () async {
+      final network = _FakeNetwork(
+        masterDelay: const Duration(milliseconds: 30),
+        playlistDelay: const Duration(milliseconds: 30),
+      );
+      final hls = VisionOsHls(
+        client: network.client(),
+        clock: () => network.now,
+        speedCache: NetworkSpeedCache(),
+      );
+      addTearDown(hls.close);
 
-    await hls.resolve('video');
+      await hls.resolve('video');
 
-    final client =
-        (network.playerBody['context'] as Map)['client'] as Map;
-    expect(client['hl'], 'it');
-    expect(client['gl'], 'IT');
-    expect(network.watchHeaders['accept-language'], 'it-IT,it;q=0.9');
-  });
+      final client = (network.playerBody['context'] as Map)['client'] as Map;
+      expect(client['hl'], 'it');
+      expect(client['gl'], 'IT');
+      expect(network.watchHeaders['accept-language'], 'it-IT,it;q=0.9');
+    },
+  );
 
   test('la lingua richiesta guida hl, gl e Accept-Language', () async {
     final network = _FakeNetwork(
@@ -118,8 +120,7 @@ void main() {
 
     await hls.resolve('video', languageCode: 'de');
 
-    final client =
-        (network.playerBody['context'] as Map)['client'] as Map;
+    final client = (network.playerBody['context'] as Map)['client'] as Map;
     expect(client['hl'], 'de');
     expect(client['gl'], 'DE');
     expect(network.watchHeaders['accept-language'], 'de-DE,de;q=0.9');
@@ -243,5 +244,129 @@ void main() {
       variantFetches,
       reason: 'una misura recente non deve scaricare un\'altra playlist',
     );
+  });
+  test('elenca le rendition e segna quella attiva', () async {
+    final network = _FakeNetwork(
+      masterDelay: const Duration(milliseconds: 30),
+      playlistDelay: const Duration(milliseconds: 30),
+    );
+    final hls = VisionOsHls(
+      client: network.client(),
+      clock: () => network.now,
+      speedCache: NetworkSpeedCache(),
+    );
+    addTearDown(hls.close);
+
+    final stream = await hls.resolve('video', maxHeight: 360);
+
+    expect(stream!.renditions.map((r) => r.height), [240, 360, 720, 1080]);
+    expect(stream.activeRenditionHeight, 360);
+    expect(stream.quality, '360p · HLS');
+  });
+
+  test(
+    'la rendition richiesta supera il tetto e non misura la banda',
+    () async {
+      final network = _FakeNetwork(
+        masterDelay: const Duration(milliseconds: 30),
+        playlistDelay: const Duration(milliseconds: 30),
+      );
+      final hls = VisionOsHls(
+        client: network.client(),
+        clock: () => network.now,
+        speedCache: NetworkSpeedCache(),
+      );
+      addTearDown(hls.close);
+
+      final stream = await hls.resolve(
+        'video',
+        maxHeight: 360,
+        renditionHeight: 720,
+      );
+
+      expect(stream!.quality, '720p · HLS');
+      expect(stream.hlsMaxBitrate, 3801024);
+      expect(stream.activeRenditionHeight, 720);
+      expect(network.requested.where((path) => path.startsWith('/v')), isEmpty);
+    },
+  );
+
+  test('a parità di altezza la rendition esplicita preferisce H.264', () async {
+    final network = _FakeNetwork(
+      masterDelay: const Duration(milliseconds: 30),
+      playlistDelay: const Duration(milliseconds: 30),
+      master:
+          '#EXTM3U\n'
+          '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="140",NAME="Italiano"\n'
+          '#EXT-X-STREAM-INF:BANDWIDTH=805244,RESOLUTION=640x360,'
+          'CODECS="avc1.4D401E,mp4a.40.2",AUDIO="140"\n'
+          'v360avc.m3u8\n'
+          '#EXT-X-STREAM-INF:BANDWIDTH=924735,RESOLUTION=640x360,'
+          'CODECS="vp09.00.21.08,mp4a.40.2",AUDIO="140"\n'
+          'v360vp9.m3u8\n',
+    );
+    final hls = VisionOsHls(
+      client: network.client(),
+      clock: () => network.now,
+      speedCache: NetworkSpeedCache(),
+    );
+    addTearDown(hls.close);
+
+    final stream = await hls.resolve('video', renditionHeight: 360);
+
+    expect(stream!.hlsMaxBitrate, 805244);
+    expect(stream.activeRenditionHeight, 360);
+  });
+
+  test('un’altezza assente scende alla rendition più vicina sotto', () async {
+    final network = _FakeNetwork(
+      masterDelay: const Duration(milliseconds: 30),
+      playlistDelay: const Duration(milliseconds: 30),
+    );
+    final hls = VisionOsHls(
+      client: network.client(),
+      clock: () => network.now,
+      speedCache: NetworkSpeedCache(),
+    );
+    addTearDown(hls.close);
+
+    final stream = await hls.resolve('video', renditionHeight: 480);
+
+    expect(stream!.activeRenditionHeight, 360);
+    expect(stream.quality, '360p · HLS');
+  });
+
+  test('elenca le tracce audio e sceglie quella richiesta', () async {
+    final network = _FakeNetwork(
+      masterDelay: const Duration(milliseconds: 30),
+      playlistDelay: const Duration(milliseconds: 30),
+      master:
+          '#EXTM3U\n'
+          '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="234",LANGUAGE="en-US",'
+          'NAME="American English - dubbed-auto",DEFAULT=NO,AUTOSELECT=YES,'
+          'URI="dub.m3u8"\n'
+          '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="234",LANGUAGE="it",'
+          'NAME="Italiano - original",DEFAULT=NO,AUTOSELECT=YES,'
+          'URI="orig.m3u8"\n'
+          '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="235",LANGUAGE="it",'
+          'NAME="Italiano - doppiaggio",DEFAULT=NO,AUTOSELECT=YES,'
+          'URI="dub-it.m3u8"\n'
+          '#EXT-X-STREAM-INF:BANDWIDTH=3801024,RESOLUTION=1280x720,'
+          'AUDIO="234"\n'
+          'v720.m3u8\n',
+    );
+    final hls = VisionOsHls(
+      client: network.client(),
+      clock: () => network.now,
+      speedCache: NetworkSpeedCache(),
+    );
+    addTearDown(hls.close);
+
+    final stream = await hls.resolve('video', audioTrackKey: 'en-US');
+
+    // The duplicate Italian rendition in group 235 is one menu entry.
+    expect(stream!.audioTracks.map((track) => track.key), ['en-US', 'it']);
+    expect(stream.activeAudioTrackKey, 'en-US');
+    expect(stream.audioTracks.last.original, isTrue);
   });
 }

@@ -126,8 +126,12 @@ String? _attribute(String line, String name) {
 ///
 /// The URI itself carries `xtags=acont=original` (URL-encoded) in the `sgoap`
 /// path segment, which is sometimes the only marker YouTube puts in the
-/// manifest; `YT-EXT-XTAGS` is the same metadata in base64.
+/// manifest; `YT-EXT-XTAGS` is the same metadata in base64. YouTube also names
+/// the rendition `... - original`, the only marker some masters carry.
 bool _isOriginal(String line) {
+  if ((_attribute(line, 'NAME') ?? '').toLowerCase().contains('original')) {
+    return true;
+  }
   final tags = _attribute(line, 'YT-EXT-XTAGS');
   if (tags != null) {
     try {
