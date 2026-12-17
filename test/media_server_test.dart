@@ -482,7 +482,9 @@ void main() {
     expect(text, isNot(contains('dubbed-auto')));
     expect(text, contains('AUDIO="234"'));
 
-    final audioUri = RegExp(r'URI="([^"]*)"').firstMatch(audio.single)!.group(1)!;
+    final audioUri = RegExp(r'URI="([^"]*)"')
+        .firstMatch(audio.single)!
+        .group(1)!;
     await _get(Uri.parse(audioUri));
     expect(requested, contains('/orig.m3u8'));
     expect(requested, isNot(contains('/dub.m3u8')));
@@ -536,7 +538,9 @@ void main() {
         .toList();
     expect(audio, hasLength(1));
     expect(audio.single, contains('DEFAULT=YES'));
-    final audioUri = RegExp(r'URI="([^"]*)"').firstMatch(audio.single)!.group(1)!;
+    final audioUri = RegExp(r'URI="([^"]*)"')
+        .firstMatch(audio.single)!
+        .group(1)!;
     await _get(Uri.parse(audioUri));
     expect(requested, contains('/orig.m3u8'));
     expect(requested, isNot(contains('/dub.m3u8')));
@@ -589,4 +593,118 @@ void main() {
     expect(audioLines[1], contains('DEFAULT=YES'));
     expect(audioLines[1], contains('Italiano - original'));
   });
+
+  test(
+    'la traccia audio della pubblicazione vince sulla lingua del server',
+    () async {
+      final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => upstream.close(force: true));
+      final requested = <String>[];
+      upstream.listen((request) async {
+        requested.add(request.uri.path);
+        final response = request.response;
+        response.headers.set(
+          HttpHeaders.contentTypeHeader,
+          'application/vnd.apple.mpegurl',
+        );
+        if (request.uri.path == '/master.m3u8') {
+          response.write(
+            '#EXTM3U\n'
+            '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="233",LANGUAGE="en-US",'
+            'NAME="American English - dubbed-auto",DEFAULT=NO,AUTOSELECT=YES,'
+            'URI="dub.m3u8"\n'
+            '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="234",LANGUAGE="it",'
+            'NAME="Italiano - original",DEFAULT=NO,AUTOSELECT=YES,'
+            'URI="orig.m3u8"\n'
+            '#EXT-X-STREAM-INF:BANDWIDTH=3801024,RESOLUTION=1280x720,'
+            'AUDIO="234"\n'
+            'video.m3u8\n',
+          );
+        } else {
+          response.write('#EXTM3U\n#EXT-X-ENDLIST\n');
+        }
+        await response.close();
+      });
+
+      final server = MediaServer(
+        addressProvider: () async => InternetAddress.loopbackIPv4,
+        preferredAudioLanguage: 'it',
+      );
+      addTearDown(server.close);
+      final local = await server.publishRemote(
+        Uri.parse('http://127.0.0.1:${upstream.port}/master.m3u8'),
+        contentType: 'application/vnd.apple.mpegurl',
+        playlist: true,
+        maxVariantBitrate: 4000000,
+        audioTrack: 'en-US',
+      );
+
+      final text = String.fromCharCodes((await _get(local)).body);
+      final audio = text
+          .split('\n')
+          .where((line) => line.startsWith('#EXT-X-MEDIA'))
+          .toList();
+      expect(audio, hasLength(1));
+      expect(audio.single, contains('LANGUAGE="en-US"'));
+      expect(audio.single, contains('DEFAULT=YES'));
+      // The variant follows the selected track's group, not its original one.
+      expect(text, contains('AUDIO="233"'));
+      expect(text, isNot(contains('AUDIO="234"')));
+
+      final audioUri = RegExp(r'URI="([^"]*)"')
+          .firstMatch(audio.single)!
+          .group(1)!;
+      await _get(Uri.parse(audioUri));
+      expect(requested, contains('/dub.m3u8'));
+      expect(requested, isNot(contains('/orig.m3u8')));
+    },
+  );
+
+  test(
+    'senza tetto di banda la traccia scelta diventa la predefinita',
+    () async {
+      final upstream = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => upstream.close(force: true));
+      upstream.listen((request) async {
+        final response = request.response;
+        response.headers.set(
+          HttpHeaders.contentTypeHeader,
+          'application/vnd.apple.mpegurl',
+        );
+        response.write(
+          '#EXTM3U\n'
+          '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="234",LANGUAGE="en-US",'
+          'NAME="American English - dubbed-auto",DEFAULT=NO,AUTOSELECT=YES\n'
+          '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="234",LANGUAGE="it",'
+          'NAME="Italiano - original",DEFAULT=NO,AUTOSELECT=YES\n'
+          '#EXT-X-STREAM-INF:BANDWIDTH=800000,AUDIO="234"\n'
+          'child.m3u8\n',
+        );
+        await response.close();
+      });
+
+      final server = MediaServer(
+        addressProvider: () async => InternetAddress.loopbackIPv4,
+        preferredAudioLanguage: 'it',
+      );
+      addTearDown(server.close);
+      final local = await server.publishRemote(
+        Uri.parse('http://127.0.0.1:${upstream.port}/master.m3u8'),
+        contentType: 'application/vnd.apple.mpegurl',
+        playlist: true,
+        audioTrack: 'en-US',
+      );
+
+      final text = String.fromCharCodes((await _get(local)).body);
+      final audio = text
+          .split('\n')
+          .where((line) => line.startsWith('#EXT-X-MEDIA'))
+          .toList();
+      expect(audio, hasLength(2));
+      expect(audio[0], contains('LANGUAGE="en-US"'));
+      expect(audio[0], contains('DEFAULT=YES'));
+      expect(audio[1], contains('LANGUAGE="it"'));
+      expect(audio[1], contains('DEFAULT=NO'));
+    },
+  );
 }

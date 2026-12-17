@@ -5,6 +5,7 @@ import 'dart:math';
 import 'dart:typed_data';
 
 import 'dlna_metadata.dart';
+import '../hls_audio.dart';
 
 /// A local HTTP endpoint that makes a media stream reachable by a DLNA
 /// renderer.
@@ -24,6 +25,7 @@ abstract class CastMediaServer {
     bool playlist = false,
     bool loopback = false,
     int? maxVariantBitrate,
+    String? audioTrack,
   });
 
   void clearMedia();
@@ -151,6 +153,7 @@ class MediaServer implements CastMediaServer {
     bool playlist = false,
     bool loopback = false,
     int? maxVariantBitrate,
+    String? audioTrack,
   }) async {
     await start();
     // Local playback goes through 127.0.0.1: an inbound rule on the LAN
@@ -161,6 +164,7 @@ class MediaServer implements CastMediaServer {
       contentType: contentType,
       playlist: playlist,
       maxVariantBitrate: maxVariantBitrate,
+      audioTrack: audioTrack,
     );
   }
 
@@ -183,6 +187,7 @@ class MediaServer implements CastMediaServer {
     required bool playlist,
     bool segment = false,
     int? maxVariantBitrate,
+    String? audioTrack,
   }) {
     final token = _newToken();
     _entries[token] = _MediaEntry(
@@ -191,6 +196,7 @@ class MediaServer implements CastMediaServer {
       playlist: playlist,
       segment: segment,
       maxVariantBitrate: maxVariantBitrate,
+      audioTrack: audioTrack,
     );
     return _mediaUri(token, _extensionFor(contentType, playlist: playlist));
   }
@@ -371,12 +377,13 @@ class MediaServer implements CastMediaServer {
       }
       final bytes = await _readLimited(upstream, _maxPlaylistBytes);
       var text = utf8.decode(bytes, allowMalformed: true);
-      text = _preferOriginalAudio(text, source);
+      text = _preferOriginalAudio(text, source, entry.audioTrack);
       final rewritten = utf8.encode(
         _rewritePlaylist(
           source,
           text,
           maxVariantBitrate: entry.maxVariantBitrate,
+          audioTrack: entry.audioTrack,
         ),
       );
       entry.storePlaylist(rewritten, DateTime.now());
@@ -447,106 +454,31 @@ class MediaServer implements CastMediaServer {
   ///
   /// YouTube publishes every rendition with `DEFAULT=NO,AUTOSELECT=YES`, so a
   /// player is free to pick the English auto-dub. The track to keep is, in
-  /// order: the application language, the original track, the first rendition
-  /// of the variant's group. A group can hold several languages, so choosing
-  /// the group is not enough: both renditions must not stay selected.
-  String _preferOriginalAudio(String text, Uri base) {
+  /// order: the publication's [audioTrack], the application language, the
+  /// original track, the first rendition. A group can hold several languages,
+  /// so choosing the group is not enough: both renditions must not stay
+  /// selected.
+  String _preferOriginalAudio(String text, Uri base, String? audioTrack) {
     if (!text.contains('#EXT-X-MEDIA') || !text.contains('TYPE=AUDIO')) {
       return text;
     }
     final lines = const LineSplitter().convert(text);
-    final preferred = _preferredAudioLine(
-      lines,
+    final audio = parseHlsAudio(lines);
+    if (audio.isEmpty) return text;
+    final chosen = chooseHlsAudio(
+      audio,
       variantGroup: null,
+      trackKey: audioTrack ?? preferredAudioLanguage,
       language: preferredAudioLanguage,
     );
-    if (preferred == null) return text;
-    for (final index in _audioLines(lines)) {
-      lines[index] = _withDefault(lines[index], index == preferred);
+    if (chosen == null) return text;
+    for (final rendition in audio) {
+      lines[rendition.index] = _withDefault(
+        lines[rendition.index],
+        rendition.index == chosen.index,
+      );
     }
     return lines.join('\n');
-  }
-
-  /// Indexes of the `#EXT-X-MEDIA` audio renditions.
-  static List<int> _audioLines(List<String> lines) {
-    final audio = <int>[];
-    for (var index = 0; index < lines.length; index++) {
-      final line = lines[index];
-      if (line.startsWith('#EXT-X-MEDIA') && line.contains('TYPE=AUDIO')) {
-        audio.add(index);
-      }
-    }
-    return audio;
-  }
-
-  /// The audio rendition to play.
-  ///
-  /// [language] wins, then the original track (`acont=original` in the
-  /// rendition URI or `YT-EXT-XTAGS`), then the first rendition of
-  /// [variantGroup]. Within the same group YouTube can list one rendition per
-  /// language, so the choice is a line, not only a group id.
-  int? _preferredAudioLine(
-    List<String> lines, {
-    required String? variantGroup,
-    required String? language,
-  }) {
-    final audio = _audioLines(lines)
-        .map((index) => (index: index, info: _audioInfo(lines[index])))
-        .toList();
-    if (audio.isEmpty) return null;
-    final inGroup = variantGroup == null
-        ? audio
-        : audio.where((entry) => entry.info.group == variantGroup).toList();
-    final preferred = language?.split('-').first.toLowerCase();
-    bool matchesLanguage(({int index, _AudioInfo info}) entry) {
-      final code = entry.info.language;
-      if (preferred == null || code == null) return false;
-      return code.split('-').first.toLowerCase() == preferred;
-    }
-
-    for (final entry in inGroup) {
-      if (matchesLanguage(entry)) return entry.index;
-    }
-    for (final entry in audio) {
-      if (matchesLanguage(entry)) return entry.index;
-    }
-    for (final entry in inGroup) {
-      if (entry.info.original) return entry.index;
-    }
-    for (final entry in audio) {
-      if (entry.info.original) return entry.index;
-    }
-    if (inGroup.isNotEmpty) return inGroup.first.index;
-    return audio.first.index;
-  }
-
-  /// Group, language and whether a rendition is the original track.
-  ///
-  /// The URI itself carries `xtags=acont=original:lang=it` (URL-encoded) in
-  /// the `sgoap` path segment, which is the only language marker YouTube puts
-  /// in some manifests.
-  static _AudioInfo _audioInfo(String line) {
-    final group = RegExp(r'GROUP-ID="([^"]*)"').firstMatch(line)?.group(1);
-    final language = RegExp(r'LANGUAGE="([^"]*)"').firstMatch(line)?.group(1);
-    var original = false;
-    final tags = RegExp(r'YT-EXT-XTAGS="([^"]*)"').firstMatch(line)?.group(1);
-    if (tags != null) {
-      try {
-        original = utf8.decode(base64.decode(tags)).contains('original');
-      } on Object {
-        // A malformed tag is not a reason to stop.
-      }
-    }
-    final uri = RegExp(r'URI="([^"]*)"').firstMatch(line)?.group(1);
-    if (!original && uri != null) {
-      try {
-        final decoded = Uri.decodeComponent(uri);
-        original = RegExp(r'xtags=acont=original').hasMatch(decoded);
-      } on Object {
-        // Fall through: no marker, no claim.
-      }
-    }
-    return _AudioInfo(group: group, language: language, original: original);
   }
 
   /// Sets `DEFAULT=YES` on the preferred track and `DEFAULT=NO` on the rest.
@@ -636,9 +568,14 @@ class MediaServer implements CastMediaServer {
   /// making the app buffer a whole file.
   static const _maxSegmentBytes = 32 * 1024 * 1024;
 
-  String _rewritePlaylist(Uri base, String text, {int? maxVariantBitrate}) {
+  String _rewritePlaylist(
+    Uri base,
+    String text, {
+    int? maxVariantBitrate,
+    String? audioTrack,
+  }) {
     final lines = const LineSplitter().convert(text);
-    final plan = _masterPlan(lines, maxVariantBitrate);
+    final plan = _masterPlan(lines, maxVariantBitrate, audioTrack);
     final variantUris = _variantUriLines(lines);
     final local = <String, Uri>{};
     Uri localFor(String line) {
@@ -774,15 +711,17 @@ class MediaServer implements CastMediaServer {
     int? audioLineIndex,
     String? audioGroup,
   })?
-  _masterPlan(List<String> lines, int? maxVariantBitrate) {
+  _masterPlan(List<String> lines, int? maxVariantBitrate, String? audioTrack) {
     final variants =
-        <({
-          int tagIndex,
-          int uriIndex,
-          int bandwidth,
-          int height,
-          String? audioGroup,
-        })>[];
+        <
+          ({
+            int tagIndex,
+            int uriIndex,
+            int bandwidth,
+            int height,
+            String? audioGroup,
+          })
+        >[];
     for (var index = 0; index < lines.length; index++) {
       final line = lines[index].trim();
       if (!_isVariantTag(line)) continue;
@@ -817,17 +756,16 @@ class MediaServer implements CastMediaServer {
     final keep = <({int tagIndex, int uriIndex})>[
       (tagIndex: selected.tagIndex, uriIndex: selected.uriIndex),
     ];
-    final audioLine = _preferredAudioLine(
-      lines,
+    final audioRendition = chooseHlsAudio(
+      parseHlsAudio(lines),
       variantGroup: variants[chosen].audioGroup,
+      trackKey: audioTrack ?? preferredAudioLanguage,
       language: preferredAudioLanguage,
     );
     return (
       variants: keep,
-      audioLineIndex: audioLine,
-      audioGroup: audioLine == null
-          ? variants[chosen].audioGroup
-          : _audioInfo(lines[audioLine]).group,
+      audioLineIndex: audioRendition?.index,
+      audioGroup: audioRendition?.group ?? variants[chosen].audioGroup,
     );
   }
 
@@ -1033,6 +971,7 @@ class _MediaEntry {
     this.playlist = false,
     this.segment = false,
     this.maxVariantBitrate,
+    this.audioTrack,
   });
 
   /// A child of an HLS playlist. googlevideo serves those whole, ignoring a
@@ -1049,6 +988,10 @@ class _MediaEntry {
   /// the master is pointed at the matching rendition, so the player neither
   /// starts at the top quality nor downloads every rendition playlist.
   final int? maxVariantBitrate;
+
+  /// Audio rendition this publication asked for; it wins over the server's
+  /// application language when the master is rewritten.
+  final String? audioTrack;
 
   /// Rewritten playlist body and when it was produced. A playlist that is
   /// opened once per variant must not be downloaded once per variant.
@@ -1069,14 +1012,6 @@ class _MediaEntry {
     _playlistBody = body;
     _playlistAt = now;
   }
-}
-
-class _AudioInfo {
-  const _AudioInfo({this.group, this.language, this.original = false});
-
-  final String? group;
-  final String? language;
-  final bool original;
 }
 
 class _ByteRange {
